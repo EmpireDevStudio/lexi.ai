@@ -11,7 +11,8 @@
     "enabled": true,
     "label": "Plugin Creator",
     "icon": "sparkles",
-    "placeholder": "Describe the plugin you want to create..."
+    "placeholder": "Describe the plugin you want to create...",
+    "acceptsFiles": true
   },
   "assets": [
     "creator.css",

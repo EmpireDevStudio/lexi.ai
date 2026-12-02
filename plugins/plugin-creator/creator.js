@@ -42,9 +42,11 @@
         compatibility: [
           "The supplied app source is compatibility context, not an invitation to modify it. The current manifest accepts type ui only; a plugin cannot add, patch, or edit the app's main scripts.",
           "Create one importable plugins/<id>/ folder with manifest.json, index.html, and only the local assets the requested behavior needs.",
-          "The v1 runtime supports optional chat-bar input/result, permission-gated active-conversation context, notifications, the narrowly scoped Google AI Studio generateContent call, and direct HTTPS requests. Plugins may start with partial permissions. When a supported capability is used without a saved grant, the host asks the user and saves approval per plugin; plugins must handle denial and errors without breaking.",
+          "The v1 runtime supports optional chat-bar input/result, user-initiated selected-file handoff, bounded downloadable file results, permission-gated active-conversation context, notifications, the narrowly scoped Google AI Studio generateContent call, and direct HTTPS requests. Plugins may start with partial permissions. When a supported capability is used without a saved grant, the host asks the user and saves approval per plugin; plugins must handle denial and errors without breaking.",
           "Supported permission IDs are \"notifications\", \"google-ai-studio\", \"conversation-context\", and \"network\". Use plugin:request with method permissions.request and params { permissions: [\"network\"], networkOrigins: [\"https://exact-origin.example\"] } before direct requests for predictable UX. Ask only for exact HTTPS origins needed now; no wildcards, paths, or HTTP. The user approves each new origin, the host updates sandbox CSP and restarts the plugin, and browser CORS still applies to the opaque origin. If an unapproved HTTPS request is blocked first, the host may prompt for that exact origin; preserve the user's action and tell them to retry after reconnect. Disclose which services receive plugin data.",
           "For Google Gemini text generation, use a plugin:request postMessage with method googleAiStudio.generateContent and handle the matching host:response. The host calls only the fixed Google Generative Language API endpoint. Do not invent a JavaScript SDK or treat this bridge as arbitrary network access.",
+          "A chat-bar plugin may declare optional chatBar.models entries with id, name, category, api, and chatSupported. The host shows these choices in a composer model picker and sends the selected ID as host:chatbar:submit.modelId. Mark chatSupported true only for models the plugin can use through its actual response API; label other API families accurately and mark them false so users can see they are not interchangeable chat models.",
+          "A plugin that processes a file selected from a chat attachment card must set chatBar.acceptsFiles:true. The host sends host:chatbar:submit.selectedFiles as [{ name, mimeType, size, blob }] only after the user explicitly selects that plugin and confirms the handoff; up to 5 files, 5 MiB each, 12 MiB total. This does not include chat history. A plugin may return plugin:chatbar:result.files as [{ name, mimeType, blob }] (same limits); the app validates and attaches the files to the assistant reply. Always return a short output string too. The user must choose the receiving plugin; there is no automatic plugin-to-plugin routing or key sharing.",
           "The Google bridge supports a user-provided API key, Gemini model ID, a text prompt up to 200,000 characters, optional system instruction, up to 10 inline PDF/image attachments (each up to 5 MiB, 12 MiB total), temperature, and maxOutputTokens; it returns generated text and the model ID. It does not expose streaming, tools, arbitrary endpoints, or model calls beyond this operation.",
           "If the plugin accepts a Google API key or rotates keys, keep the key and rotation counter in JavaScript memory only. Never write them to storage, logs, chat messages, or the ZIP. Explain that Google receives the submitted prompt and files and that API usage may incur charges.",
           "An enabled and selected chat-bar plugin always receives the current composer message and referenced plugin IDs. It receives prior user/assistant messages and attachment blobs only after the user grants \"conversation-context\". The host scopes this data to the active chat and bounds it to 100 recent messages, 100,000 text characters, 10 attachments, and 12 MiB total; omitted counts are provided. If context is needed but not yet granted, request conversation-context and ask the user to submit the chat-bar request again. Its returned text appears as an app reply.",
@@ -62,7 +64,7 @@
             fields: ["channel", "pluginId", "apiVersion: 1", "per-run token", "requestId", "method", "params"],
             params: {
               apiKey: "Required user-supplied Google AI Studio key; keep only in JavaScript memory and never log or persist.",
-              model: "Required Gemini model ID, e.g. gemini-4-hydrogen.",
+              model: "Required Gemini or Gemma model ID, e.g. gemini-4-hydrogen.",
               prompt: "Required text, 1-200,000 characters.",
               attachments: "Optional array of up to 10 { mimeType, data } base64 items: application/pdf or image/jpeg, image/png, image/webp, image/heic, image/heif. Each is at most 5 MiB; total is at most 12 MiB.",
               systemInstruction: "Optional text, up to 2,000 characters.",
@@ -98,10 +100,22 @@
             "Supported permission IDs do not imply support for arbitrary host APIs, device permissions, host DOM access, or filesystem access."
           ]
         },
+        fileHandoffContract: {
+          optIn: "Set chatBar.acceptsFiles to true in manifest.json.",
+          input: "host:chatbar:submit.selectedFiles: [{ name, mimeType, size, blob }]",
+          output: "plugin:chatbar:result.files: [{ name, mimeType, blob }]",
+          limits: ["At most 5 files per handoff or result.", "At most 5 MiB per file and 12 MiB total.", "No conversation history is included unless the separately permissioned conversationContext is present."],
+          behavior: [
+            "The user explicitly chooses this plugin and confirms each selected-file handoff.",
+            "Treat file content as untrusted input; never execute uploaded files as code.",
+            "A result may include downloadable ZIPs; return them as Blob values and include a concise output string."
+          ]
+        },
         implementationSteps: [
           "Inspect application.files and referencedPlugins before coding.",
           "Check whether the requested behavior fits the supported pluginCapabilities. If it requires an unavailable capability, do not silently substitute or create a manifest with fake permissions; explain the specific blocker and do not provide a broken ZIP.",
           "For external APIs, request the network permission and only the exact HTTPS origins the plugin needs through permissions.request before fetching. If the host prompts after a CSP-blocked HTTPS request, explain that the plugin restarts and the user must retry. Explain provider data flow and the CORS limitation; never use a wildcard or assume user approval.",
+          "If the request needs a selected file, opt in with chatBar.acceptsFiles:true and use the documented selectedFiles payload. If it needs a downloadable file, return it in plugin:chatbar:result.files. Do not request host DOM access, arbitrary app patching, or general device access; permissions cannot grant APIs this runtime does not implement.",
           "For Gemini requests, use the documented host bridge; it asks for Google AI Studio approval when first needed. Make API-key/session handling, provider disclosure, loading, permission-denied, and API error states clear in the plugin UI.",
           "For supported requests, implement accessible, responsive UI with clear empty, success, and error states.",
           "Validate the manifest against plugins/manifest.schema.json, confirm every declared asset exists, and check that the folder can be imported and enabled in Plugins > Manage plugins.",

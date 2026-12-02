@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "plugins": [
-    "plugin-creator"
+    "plugin-creator",
+    "gemini-hydrogen-rotator"
   ]
 }

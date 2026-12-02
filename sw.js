@@ -1,4 +1,4 @@
-const CACHE_NAME = "three-cat-chat-v43";
+const CACHE_NAME = "three-cat-chat-v47";
 const ASSETS = [
   "./",
   "./index.html",
@@ -18,7 +18,11 @@ const ASSETS = [
   "./plugins/plugin-creator/manifest.json",
   "./plugins/plugin-creator/index.html",
   "./plugins/plugin-creator/creator.css",
-  "./plugins/plugin-creator/creator.js"
+  "./plugins/plugin-creator/creator.js",
+  "./plugins/gemini-hydrogen-rotator/manifest.json",
+  "./plugins/gemini-hydrogen-rotator/index.html",
+  "./plugins/gemini-hydrogen-rotator/styles.css",
+  "./plugins/gemini-hydrogen-rotator/app.js"
 ];
 
 self.addEventListener("install", (event) => {

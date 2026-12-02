@@ -12,6 +12,10 @@
     const MAX_CHATBAR_CONTEXT_ATTACHMENT_BYTES = 12 * 1024 * 1024;
     const MAX_CHATBAR_CONTEXT_ATTACHMENT_SIZE = 5 * 1024 * 1024;
     const MAX_CHATBAR_OUTPUT_LENGTH = 50000;
+    const MAX_PLUGIN_RESULT_FILES = 5;
+    const MAX_PLUGIN_RESULT_FILE_SIZE = 5 * 1024 * 1024;
+    const MAX_PLUGIN_RESULT_FILES_SIZE = 12 * 1024 * 1024;
+    const MAX_PLUGIN_FILE_NAME_LENGTH = 255;
     const MAX_GOOGLE_REQUEST_MESSAGE_LENGTH = 18 * 1024 * 1024;
     const CHATBAR_RESPONSE_TIMEOUT = 20000;
     const GOOGLE_CHATBAR_RESPONSE_TIMEOUT = 105000;
@@ -85,6 +89,7 @@
     let workspaceNoticeManageButton = null;
     let workspaceFrameHost = null;
     let chatBarElement = null;
+    let modelPickerElement = null;
     let messageInput = null;
     let sendButton = null;
     let composerStatusElement = null;
@@ -125,6 +130,118 @@
         composerStatusElement.textContent = message;
         composerStatusElement.classList.toggle("is-error", Boolean(isError));
         composerStatusElement.hidden = !message;
+    }
+
+    function getChatBarModelOptions(record) {
+        return record && record.manifest && record.manifest.chatBar &&
+            Array.isArray(record.manifest.chatBar.models)
+            ? record.manifest.chatBar.models
+            : [];
+    }
+
+    function getSelectedModel(record) {
+        const models = getChatBarModelOptions(record);
+        const savedModelId = getPluginPreferences(record.id).modelId;
+        return models.find((model) => model.id === savedModelId && model.chatSupported) ||
+            models.find((model) => model.chatSupported) ||
+            null;
+    }
+
+    function closeModelPicker() {
+        if (!modelPickerElement) return;
+        const menu = modelPickerElement.querySelector(".composer-model-menu");
+        const button = modelPickerElement.querySelector(".composer-model-trigger");
+        if (menu) menu.hidden = true;
+        if (button) button.setAttribute("aria-expanded", "false");
+    }
+
+    function renderModelPicker() {
+        if (!modelPickerElement) return;
+        modelPickerElement.replaceChildren();
+
+        const record = records.find((item) => item.id === activeChatBarPluginId);
+        const models = getChatBarModelOptions(record);
+        if (!record || !getPluginPreferences(record.id).enabled || models.length === 0) {
+            modelPickerElement.hidden = true;
+            return;
+        }
+
+        const selected = getSelectedModel(record);
+        const wrapper = document.createElement("div");
+        wrapper.className = "composer-model-picker";
+
+        const trigger = document.createElement("button");
+        trigger.type = "button";
+        trigger.className = "composer-model-trigger";
+        trigger.setAttribute("aria-haspopup", "listbox");
+        trigger.setAttribute("aria-expanded", "false");
+        trigger.setAttribute("aria-label", selected
+            ? `Gemini model: ${selected.name}. Choose a model.`
+            : "Choose a Gemini model");
+        trigger.textContent = selected ? selected.name : "Choose model";
+
+        const menu = document.createElement("div");
+        menu.className = "composer-model-menu";
+        menu.setAttribute("role", "listbox");
+        menu.setAttribute("aria-label", "Gemini models");
+        menu.hidden = true;
+
+        const chatHeading = document.createElement("p");
+        chatHeading.className = "composer-model-group";
+        chatHeading.textContent = "Text response models";
+        menu.appendChild(chatHeading);
+
+        models.filter((model) => model.chatSupported).forEach((model) => {
+            const option = document.createElement("button");
+            option.type = "button";
+            option.className = "composer-model-option";
+            option.setAttribute("role", "option");
+            option.setAttribute("aria-selected", String(Boolean(selected && model.id === selected.id)));
+            option.textContent = model.name;
+            option.title = `${model.name} · ${model.id}`;
+            option.addEventListener("click", () => {
+                const previous = getPluginPreferences(record.id);
+                preferences.plugins[record.id] = { ...previous, modelId: model.id };
+                if (!savePreferences()) {
+                    preferences.plugins[record.id] = previous;
+                    return;
+                }
+                renderModelPicker();
+                setComposerStatus(`${model.name} selected for ${record.manifest.chatBar.label}.`, false);
+                const nextTrigger = modelPickerElement.querySelector(".composer-model-trigger");
+                if (nextTrigger) nextTrigger.focus();
+            });
+            menu.appendChild(option);
+        });
+
+        const otherModels = models.filter((model) => !model.chatSupported);
+        if (otherModels.length > 0) {
+            const otherHeading = document.createElement("p");
+            otherHeading.className = "composer-model-group";
+            otherHeading.textContent = "Other model APIs (not chat responses)";
+            menu.appendChild(otherHeading);
+            otherModels.forEach((model) => {
+                const option = document.createElement("button");
+                option.type = "button";
+                option.className = "composer-model-option is-unavailable";
+                option.disabled = true;
+                option.setAttribute("role", "option");
+                option.setAttribute("aria-disabled", "true");
+                option.textContent = `${model.name} · ${model.category}`;
+                option.title = `Requires a separate ${model.api} workflow.`;
+                menu.appendChild(option);
+            });
+        }
+
+        trigger.addEventListener("click", () => {
+            const opening = menu.hidden;
+            closeModelPicker();
+            menu.hidden = !opening;
+            trigger.setAttribute("aria-expanded", String(opening));
+        });
+        wrapper.append(trigger, menu);
+        modelPickerElement.appendChild(wrapper);
+        modelPickerElement.hidden = false;
     }
 
     function getAvailablePlugins() {
@@ -184,6 +301,8 @@
             available: true,
             enabled: preferences.enabled,
             contextGranted: preferences.grants.includes("conversation-context"),
+            acceptsFiles: record.manifest.chatBar.acceptsFiles === true,
+            modelId: getSelectedModel(record) ? getSelectedModel(record).id : "",
             ready: Boolean(instance && instance.ready),
             pending: Boolean(instance && instance.pendingChatBarRequestId),
             label: record.manifest.chatBar.label
@@ -329,6 +448,7 @@
         }
 
         updateChatBarButtonStates();
+        renderModelPicker();
         setComposerStatus(statusMessage || "", isError);
         if (shouldFocus) {
             messageInput.focus();
@@ -595,6 +715,10 @@
                     ? Array.from(new Set(settings.networkOrigins.filter(isAllowedNetworkOrigin)))
                         .slice(0, MAX_NETWORK_ORIGINS)
                     : [],
+                ...(typeof settings.modelId === "string" &&
+                    /^[a-z][a-z0-9.-]{1,127}$/.test(settings.modelId)
+                    ? { modelId: settings.modelId }
+                    : {}),
                 showInChatBar: settings.showInChatBar !== false
             };
         }
@@ -814,14 +938,42 @@
 
         if (manifest.chatBar !== undefined) {
             const chatBar = manifest.chatBar;
-            const chatBarKeys = new Set(["enabled", "label", "icon", "placeholder"]);
+            const chatBarKeys = new Set([
+                "enabled", "label", "icon", "placeholder", "acceptsFiles", "models"
+            ]);
             if (!isRecord(chatBar) || Object.keys(chatBar).some((key) => !chatBarKeys.has(key)) ||
                 typeof chatBar.enabled !== "boolean" ||
                 typeof chatBar.label !== "string" || chatBar.label.length < 1 || chatBar.label.length > 32 ||
                 !Object.prototype.hasOwnProperty.call(CHATBAR_ICON_PATHS, chatBar.icon) ||
                 typeof chatBar.placeholder !== "string" ||
-                chatBar.placeholder.length < 1 || chatBar.placeholder.length > 120) {
+                chatBar.placeholder.length < 1 || chatBar.placeholder.length > 120 ||
+                (chatBar.acceptsFiles !== undefined && typeof chatBar.acceptsFiles !== "boolean")) {
                 throw new Error("The manifest contains invalid chat-bar metadata.");
+            }
+            if (chatBar.models !== undefined) {
+                if (!Array.isArray(chatBar.models) || chatBar.models.length < 1 ||
+                    chatBar.models.length > 50) {
+                    throw new Error("Chat-bar model options must contain 1-50 entries.");
+                }
+                const modelIds = new Set();
+                chatBar.models.forEach((model) => {
+                    if (!isRecord(model) ||
+                        Object.keys(model).some((key) =>
+                            !["id", "name", "category", "api", "chatSupported"].includes(key)
+                        ) ||
+                        typeof model.id !== "string" ||
+                        !/^[a-z][a-z0-9.-]{1,127}$/.test(model.id) ||
+                        typeof model.name !== "string" || model.name.length < 1 || model.name.length > 64 ||
+                        typeof model.category !== "string" || model.category.length < 1 || model.category.length > 48 ||
+                        typeof model.api !== "string" || model.api.length < 1 || model.api.length > 48 ||
+                        typeof model.chatSupported !== "boolean" || modelIds.has(model.id)) {
+                        throw new Error("A chat-bar model option is invalid or duplicated.");
+                    }
+                    modelIds.add(model.id);
+                });
+                if (!chatBar.models.some((model) => model.chatSupported)) {
+                    throw new Error("Chat-bar model options must include a text-response model.");
+                }
             }
         }
 
@@ -2065,6 +2217,37 @@
         };
     }
 
+    function validateSelectedPluginFiles(files) {
+        if (files === undefined) return [];
+        if (!Array.isArray(files) || files.length < 1 || files.length > MAX_PLUGIN_RESULT_FILES) {
+            throw new Error(`Select between 1 and ${MAX_PLUGIN_RESULT_FILES} files to send to this plugin.`);
+        }
+
+        let totalSize = 0;
+        return files.map((file) => {
+            if (!isRecord(file) || !(file.blob instanceof Blob) ||
+                typeof file.name !== "string" || file.name.length < 1 ||
+                file.name.length > MAX_PLUGIN_FILE_NAME_LENGTH ||
+                /[\\/\u0000-\u001f\u007f]/.test(file.name) ||
+                typeof file.mimeType !== "string" || file.mimeType.length > 128 ||
+                /[\u0000-\u001f\u007f]/.test(file.mimeType) ||
+                file.size !== file.blob.size || file.size < 0 ||
+                file.size > MAX_PLUGIN_RESULT_FILE_SIZE) {
+                throw new Error("A selected file has an invalid name or exceeds the 5 MiB limit.");
+            }
+            totalSize += file.size;
+            if (totalSize > MAX_PLUGIN_RESULT_FILES_SIZE) {
+                throw new Error("Selected plugin files cannot exceed 12 MiB total.");
+            }
+            return {
+                name: file.name,
+                mimeType: file.mimeType || file.blob.type || "application/octet-stream",
+                size: file.size,
+                blob: file.blob
+            };
+        });
+    }
+
     function submitChatBarMessage(input, context) {
         const pluginId = context && context.pluginId ? context.pluginId : activeChatBarPluginId;
         if (!pluginId) return false;
@@ -2084,6 +2267,21 @@
                 true
             );
             return true;
+        }
+
+        let selectedFiles;
+        try {
+            selectedFiles = validateSelectedPluginFiles(context && context.selectedFiles);
+        } catch (error) {
+            setComposerStatus(error.message, true);
+            return "handled";
+        }
+        if (selectedFiles.length > 0 && record.manifest.chatBar.acceptsFiles !== true) {
+            setComposerStatus(
+                `${record.manifest.chatBar.label} does not accept selected files. Update the plugin manifest to enable file input.`,
+                true
+            );
+            return "handled";
         }
 
         let conversationContext = null;
@@ -2131,7 +2329,8 @@
                 : [],
             attachments: Array.isArray(context && context.attachments)
                 ? context.attachments.slice(0, 5)
-                : [],
+                : selectedFiles.map((file) => new File([file.blob], file.name, { type: file.mimeType })),
+            selectedFiles,
             chatId: context && typeof context.chatId === "string" ? context.chatId : "",
             requestStartedAt: context && Number.isFinite(context.requestStartedAt)
                 ? context.requestStartedAt
@@ -2160,6 +2359,8 @@
             requestId,
             input: input.trim(),
             pluginReferences,
+            ...(getSelectedModel(record) ? { modelId: getSelectedModel(record).id } : {}),
+            ...(selectedFiles.length > 0 ? { selectedFiles } : {}),
             ...(conversationContext ? { conversationContext } : {})
         })) {
             window.clearTimeout(instance.chatBarTimeout);
@@ -2174,6 +2375,57 @@
         messageInput.style.height = "auto";
         setComposerStatus(`${record.manifest.chatBar.label} is working...`, false);
         return "submitted";
+    }
+
+    function submitSelectedFile(pluginId, file, context) {
+        if (!(file instanceof Blob) || typeof file.name !== "string") {
+            setComposerStatus("The selected file is no longer available. Reload the conversation and try again.", true);
+            return "handled";
+        }
+        return submitChatBarMessage(
+            `Process the selected file "${file.name}".`,
+            {
+                ...(isRecord(context) ? context : {}),
+                pluginId,
+                selectedFiles: [{
+                    name: file.name,
+                    mimeType: file.type || "application/octet-stream",
+                    size: file.size,
+                    blob: file
+                }]
+            }
+        );
+    }
+
+    function validatePluginResultFiles(files) {
+        if (files === undefined) return [];
+        if (!Array.isArray(files) || files.length > MAX_PLUGIN_RESULT_FILES) {
+            throw new Error(`A plugin may return up to ${MAX_PLUGIN_RESULT_FILES} files.`);
+        }
+
+        let totalSize = 0;
+        return files.map((file) => {
+            if (!isRecord(file) ||
+                Object.keys(file).some((key) => !["name", "mimeType", "blob"].includes(key)) ||
+                typeof file.name !== "string" || file.name.length < 1 ||
+                file.name.length > MAX_PLUGIN_FILE_NAME_LENGTH ||
+                /[\\/\u0000-\u001f\u007f]/.test(file.name) ||
+                typeof file.mimeType !== "string" || file.mimeType.length > 128 ||
+                /[\u0000-\u001f\u007f]/.test(file.mimeType) ||
+                !(file.blob instanceof Blob) ||
+                file.blob.size > MAX_PLUGIN_RESULT_FILE_SIZE) {
+                throw new Error("The plugin returned a file with an invalid name or size.");
+            }
+            totalSize += file.blob.size;
+            if (totalSize > MAX_PLUGIN_RESULT_FILES_SIZE) {
+                throw new Error("The plugin returned files larger than the 12 MiB total limit.");
+            }
+            return {
+                name: file.name,
+                mimeType: file.mimeType || file.blob.type || "application/octet-stream",
+                blob: file.blob
+            };
+        });
     }
 
     function handleChatBarResult(instance, data) {
@@ -2196,7 +2448,20 @@
             })).catch((callbackError) => console.error("Could not display the plugin reply.", callbackError));
             return;
         }
-        if (typeof data.output !== "string" || !data.output.trim() ||
+        let files;
+        try {
+            files = validatePluginResultFiles(data.files);
+        } catch (error) {
+            setComposerStatus(error.message, true);
+            Promise.resolve(onChatBarResult({
+                pluginId: instance.record.id,
+                ...pendingContext,
+                error: error.message
+            })).catch((callbackError) => console.error("Could not display the plugin reply.", callbackError));
+            return;
+        }
+        if (typeof data.output !== "string" ||
+            (!data.output.trim() && files.length === 0) ||
             data.output.length > MAX_CHATBAR_OUTPUT_LENGTH) {
             const error = "The plugin returned an invalid response. Open it from the Plugins menu to retry.";
             setComposerStatus(error, true);
@@ -2216,7 +2481,8 @@
         Promise.resolve(onChatBarResult({
             pluginId: instance.record.id,
             ...pendingContext,
-            output: data.output
+            output: data.output.trim() || `${files.length} downloadable file${files.length === 1 ? "" : "s"} created.`,
+            files
         })).catch((callbackError) => console.error("Could not display the plugin reply.", callbackError));
     }
 
@@ -2697,8 +2963,8 @@
         }
 
         const model = typeof params.model === "string" ? params.model.trim() : "";
-        if (!/^gemini-[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model)) {
-            throw new Error("Choose a Gemini model ID, for example gemini-4-hydrogen.");
+        if (!/^(?:gemini|gemma)-[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model)) {
+            throw new Error("Choose a supported Gemini or Gemma model ID.");
         }
 
         const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
@@ -3597,10 +3863,23 @@
         workspaceNoticeManageButton = options.workspaceNoticeManageButton;
         workspaceFrameHost = options.workspaceFrameHost;
         chatBarElement = options.chatBarElement;
+        modelPickerElement = options.modelPickerElement;
         messageInput = options.messageInput;
         sendButton = options.sendButton;
         composerStatusElement = options.composerStatusElement;
         defaultComposerPlaceholder = messageInput ? messageInput.placeholder : "";
+        document.addEventListener("pointerdown", (event) => {
+            if (modelPickerElement && !modelPickerElement.contains(event.target)) {
+                closeModelPicker();
+            }
+        });
+        modelPickerElement.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") {
+                closeModelPicker();
+                const trigger = modelPickerElement.querySelector(".composer-model-trigger");
+                if (trigger) trigger.focus();
+            }
+        });
         onWorkspaceChange = options.onWorkspaceChange;
         onManagePlugins = options.onManagePlugins;
         onChatBarPluginsChanged = options.onChatBarPluginsChanged || null;
@@ -3626,6 +3905,7 @@
             ["workspace manage button", workspaceNoticeManageButton],
             ["workspace frame host", workspaceFrameHost],
             ["chat-bar buttons", chatBarElement],
+            ["composer model picker", modelPickerElement],
             ["message input", messageInput],
             ["send button", sendButton],
             ["composer status", composerStatusElement]
@@ -3675,6 +3955,7 @@
         initialize,
         closePluginWorkspace,
         submitChatBarMessage,
+        submitSelectedFile,
         getAvailablePlugins,
         getChatBarPlugins,
         setChatBarPluginVisibility,
