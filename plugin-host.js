@@ -7,7 +7,14 @@
     const MAX_MESSAGE_LENGTH = 16384;
     const MAX_CHATBAR_INPUT_LENGTH = 12000;
     const MAX_CHATBAR_OUTPUT_LENGTH = 50000;
+    const MAX_GOOGLE_REQUEST_MESSAGE_LENGTH = 32 * 1024;
     const CHATBAR_RESPONSE_TIMEOUT = 20000;
+    const GOOGLE_CHATBAR_RESPONSE_TIMEOUT = 105000;
+    const GOOGLE_REQUEST_TIMEOUT = 90000;
+    const MAX_GOOGLE_API_KEY_LENGTH = 256;
+    const MAX_GOOGLE_PROMPT_LENGTH = 12000;
+    const MAX_GOOGLE_SYSTEM_INSTRUCTION_LENGTH = 2000;
+    const MAX_GOOGLE_RESPONSE_SIZE = 1024 * 1024;
     const IMPORT_DATABASE_NAME = "three-cat-chat-plugin-imports";
     const IMPORT_DATABASE_VERSION = 2;
     const MAX_IMPORTED_PLUGINS = 50;
@@ -16,9 +23,13 @@
     const MAX_IMPORTED_FILES = 500;
     const MAX_IMPORTED_FILE_SIZE = 10 * 1024 * 1024;
     const MAX_IMPORTED_PACKAGE_SIZE = 25 * 1024 * 1024;
+    const MAX_NETWORK_ORIGINS = 12;
+    const MAX_NETWORK_ORIGIN_LENGTH = 256;
     const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
     const SUPPORTED_PERMISSIONS = {
-        notifications: "Show short in-app notifications."
+        notifications: "Show short in-app notifications.",
+        "google-ai-studio": "Send plugin prompts to Google's Gemini API. Requires your own API key; usage may incur charges.",
+        network: "Connect only to this plugin's declared HTTPS origins. Browser CORS rules still apply."
     };
     const CHATBAR_ICON_PATHS = {
         sparkles: [
@@ -703,10 +714,34 @@
         });
     }
 
+    function isAllowedNetworkOrigin(origin) {
+        if (typeof origin !== "string" || origin.length > MAX_NETWORK_ORIGIN_LENGTH) {
+            return false;
+        }
+
+        let url;
+        try {
+            url = new URL(origin);
+        } catch (error) {
+            if (error instanceof TypeError) {
+                return false;
+            }
+            throw error;
+        }
+
+        return url.protocol === "https:" &&
+            url.origin === origin &&
+            url.username === "" &&
+            url.password === "" &&
+            url.pathname === "/" &&
+            url.search === "" &&
+            url.hash === "";
+    }
+
     function validateManifest(manifest, expectedId) {
         const allowedKeys = new Set([
             "id", "name", "version", "apiVersion", "type", "description", "entry",
-            "permissions", "chatBar", "assets"
+            "permissions", "networkOrigins", "chatBar", "assets"
         ]);
         if (!isRecord(manifest) || Object.keys(manifest).some((key) => !allowedKeys.has(key))) {
             throw new Error("The manifest has an invalid shape or unsupported fields.");
@@ -730,10 +765,24 @@
                 throw new Error(
                     `Unsupported or duplicate permission "${permission}". ` +
                     `Plugin API v1 supports only: ${Object.keys(SUPPORTED_PERMISSIONS).join(", ")}. ` +
-                    "A manifest permission does not add network or device access."
+                    "Network access is limited to declared HTTPS origins and explicit user approval."
                 );
             }
             uniquePermissions.add(permission);
+        }
+
+        if (uniquePermissions.has("network")) {
+            if (!Array.isArray(manifest.networkOrigins) ||
+                manifest.networkOrigins.length < 1 ||
+                manifest.networkOrigins.length > MAX_NETWORK_ORIGINS ||
+                new Set(manifest.networkOrigins).size !== manifest.networkOrigins.length ||
+                manifest.networkOrigins.some((origin) => !isAllowedNetworkOrigin(origin))) {
+                throw new Error(
+                    `The network permission requires 1-${MAX_NETWORK_ORIGINS} unique, exact HTTPS origins in networkOrigins.`
+                );
+            }
+        } else if (manifest.networkOrigins !== undefined) {
+            throw new Error('Declare "networkOrigins" only when requesting the "network" permission.');
         }
 
         if (manifest.chatBar !== undefined) {
@@ -1130,7 +1179,7 @@
         });
     }
 
-    async function createSandboxedPluginDocument(files, expectedPluginId) {
+    async function createSandboxedPluginDocument(files, expectedPluginId, networkOrigins = []) {
         const fileByPath = new Map();
         const assetUrls = new Map();
 
@@ -1176,10 +1225,13 @@
         }
         const restrictiveCspMeta = pluginDocument.createElement("meta");
         restrictiveCspMeta.setAttribute("http-equiv", "Content-Security-Policy");
+        const connectSource = networkOrigins.length > 0
+            ? networkOrigins.join(" ")
+            : "'none'";
         restrictiveCspMeta.setAttribute(
             "content",
             "default-src 'none'; script-src data:; style-src data: 'unsafe-inline'; " +
-            "img-src data:; font-src data:; media-src data:; connect-src 'none'; " +
+            "img-src data:; font-src data:; media-src data:; connect-src " + connectSource + "; " +
             "frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; " +
             "object-src 'none'; base-uri 'none'; form-action 'none'"
         );
@@ -1235,11 +1287,11 @@
         return { url: documentUrl, objectUrls: [] };
     }
 
-    async function createImportedPluginDocument(id) {
-        return createSandboxedPluginDocument(await readImportedPluginFiles(id), id);
+    async function createImportedPluginDocument(id, networkOrigins = []) {
+        return createSandboxedPluginDocument(await readImportedPluginFiles(id), id, networkOrigins);
     }
 
-    async function createLocalPluginDocument(record) {
+    async function createLocalPluginDocument(record, networkOrigins = []) {
         const manifest = record.manifest;
         const assetPaths = Array.from(new Set([manifest.entry, ...(manifest.assets || [])]));
         if (assetPaths.length > MAX_IMPORTED_FILES) {
@@ -1278,7 +1330,7 @@
             });
         }
 
-        return createSandboxedPluginDocument(files, record.id);
+        return createSandboxedPluginDocument(files, record.id, networkOrigins);
     }
 
     async function readPluginRecord(id, importedPackage) {
@@ -1423,11 +1475,18 @@
             checkbox.type = "checkbox";
             checkbox.value = permission;
             checkbox.checked = getPluginPreferences(record.id).grants.includes(permission);
-            checkbox.setAttribute("aria-label", `Allow ${permission}`);
+            checkbox.setAttribute(
+                "aria-label",
+                permission === "network"
+                    ? `Allow network access to ${record.manifest.networkOrigins.join(", ")}`
+                    : `Allow ${permission}`
+            );
             checkbox.addEventListener("change", () => updateRecordControls(record));
 
             const descriptionText = document.createElement("span");
-            descriptionText.textContent = `${permission}: ${SUPPORTED_PERMISSIONS[permission]}`;
+            descriptionText.textContent = permission === "network"
+                ? `${permission}: ${SUPPORTED_PERMISSIONS[permission]} Allowed origins: ${record.manifest.networkOrigins.join(", ")}`
+                : `${permission}: ${SUPPORTED_PERMISSIONS[permission]}`;
 
             label.append(checkbox, descriptionText);
             permissions.appendChild(label);
@@ -1850,6 +1909,9 @@
                 ? context.requestStartedAt
                 : Date.now()
         };
+        const responseTimeout = record.manifest.permissions.includes("google-ai-studio")
+            ? GOOGLE_CHATBAR_RESPONSE_TIMEOUT
+            : CHATBAR_RESPONSE_TIMEOUT;
         instance.chatBarTimeout = window.setTimeout(() => {
             if (instance.pendingChatBarRequestId !== requestId) return;
             instance.pendingChatBarRequestId = "";
@@ -1863,7 +1925,7 @@
                 ...pendingContext,
                 error
             })).catch((callbackError) => console.error("Could not display the plugin reply.", callbackError));
-        }, CHATBAR_RESPONSE_TIMEOUT);
+        }, responseTimeout);
 
         const pluginReferences = instance.pendingChatBarContext.pluginReferences;
         if (!sendToPlugin(instance, "host:chatbar:submit", {
@@ -1881,7 +1943,7 @@
 
         messageInput.value = "";
         messageInput.style.height = "auto";
-        setComposerStatus(`${record.manifest.chatBar.label} is building your prompt...`, false);
+        setComposerStatus(`${record.manifest.chatBar.label} is working...`, false);
         return "submitted";
     }
 
@@ -1936,6 +1998,8 @@
         }
 
         window.clearTimeout(instance.readyTimeout);
+        instance.googleRequestControllers.forEach((controller) => controller.abort());
+        instance.googleRequestControllers.clear();
         cancelPendingChatBarRequest(instance, "The plugin stopped before it could finish.");
         instance.frame.remove();
         instance.objectUrls.forEach((url) => URL.revokeObjectURL(url));
@@ -2069,6 +2133,11 @@
             return;
         }
 
+        const grantedNetworkOrigins = record.manifest.permissions.includes("network") &&
+            saved.grants.includes("network")
+            ? record.manifest.networkOrigins
+            : [];
+
         let token;
         try {
             token = createToken();
@@ -2095,7 +2164,8 @@
             pendingChatBarRequestId: "",
             pendingChatBarInput: "",
             pendingChatBarContext: null,
-            chatBarTimeout: 0
+            chatBarTimeout: 0,
+            googleRequestControllers: new Set()
         };
         instances.set(record.id, instance);
 
@@ -2142,18 +2212,16 @@
         };
 
         if (record.imported) {
-            createImportedPluginDocument(record.id)
+            createImportedPluginDocument(record.id, grantedNetworkOrigins)
                 .then(({ url, objectUrls }) => loadFrame(url, objectUrls))
                 .catch((error) => failPlugin(instance, `Could not prepare imported plugin: ${error.message}`));
-        } else if (window.location.protocol === "file:") {
-            createLocalPluginDocument(record)
+        } else {
+            createLocalPluginDocument(record, grantedNetworkOrigins)
                 .then(({ url, objectUrls }) => loadFrame(url, objectUrls))
                 .catch((error) => failPlugin(
                     instance,
                     `Could not prepare local plugin: ${error.message} Add every referenced file to manifest.assets.`
                 ));
-        } else {
-            loadFrame(record.entryUrl, []);
         }
     }
 
@@ -2189,12 +2257,194 @@
         });
     }
 
+    function validateGoogleAiStudioParams(params) {
+        const allowedKeys = new Set([
+            "apiKey", "model", "prompt", "systemInstruction", "temperature", "maxOutputTokens"
+        ]);
+        if (!isRecord(params) || Object.keys(params).some((key) => !allowedKeys.has(key))) {
+            throw new Error("Google AI Studio request has an invalid shape.");
+        }
+
+        const apiKey = typeof params.apiKey === "string" ? params.apiKey.trim() : "";
+        if (apiKey.length < 20 || apiKey.length > MAX_GOOGLE_API_KEY_LENGTH ||
+            /[^\x21-\x7e]/.test(apiKey)) {
+            throw new Error("Enter a valid Google AI Studio API key in the plugin.");
+        }
+
+        const model = typeof params.model === "string" ? params.model.trim() : "";
+        if (!/^gemini-[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model)) {
+            throw new Error("Choose a Gemini model ID, for example gemini-4-hydrogen.");
+        }
+
+        const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
+        if (!prompt || prompt.length > MAX_GOOGLE_PROMPT_LENGTH) {
+            throw new Error(`The prompt must contain 1-${MAX_GOOGLE_PROMPT_LENGTH.toLocaleString()} characters.`);
+        }
+
+        const systemInstruction = params.systemInstruction === undefined
+            ? ""
+            : typeof params.systemInstruction === "string"
+                ? params.systemInstruction.trim()
+                : null;
+        if (systemInstruction === null || systemInstruction.length > MAX_GOOGLE_SYSTEM_INSTRUCTION_LENGTH) {
+            throw new Error(
+                `The system instruction must be under ${MAX_GOOGLE_SYSTEM_INSTRUCTION_LENGTH.toLocaleString()} characters.`
+            );
+        }
+
+        const temperature = params.temperature === undefined ? undefined : params.temperature;
+        if (temperature !== undefined &&
+            (typeof temperature !== "number" || !Number.isFinite(temperature) ||
+                temperature < 0 || temperature > 2)) {
+            throw new Error("Temperature must be a number from 0 to 2.");
+        }
+
+        const maxOutputTokens = params.maxOutputTokens === undefined ? undefined : params.maxOutputTokens;
+        if (maxOutputTokens !== undefined &&
+            (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 8192)) {
+            throw new Error("Maximum output tokens must be an integer from 1 to 8192.");
+        }
+
+        return { apiKey, model, prompt, systemInstruction, temperature, maxOutputTokens };
+    }
+
+    async function requestGoogleAiStudioContent(instance, requestId, rawParams) {
+        const preferencesForPlugin = getPluginPreferences(instance.record.id);
+        if (!preferencesForPlugin.enabled ||
+            !preferencesForPlugin.grants.includes("google-ai-studio") ||
+            !instance.record.manifest.permissions.includes("google-ai-studio")) {
+            respondToPlugin(instance, requestId, null, "The Google AI Studio permission is not granted.");
+            return;
+        }
+        if (instance.googleRequestControllers.size > 0) {
+            respondToPlugin(instance, requestId, null, "This plugin already has a Google AI Studio request in progress.");
+            return;
+        }
+        if (typeof AbortController !== "function") {
+            respondToPlugin(instance, requestId, null, "This browser does not support timed Google AI Studio requests.");
+            return;
+        }
+
+        let params;
+        try {
+            params = validateGoogleAiStudioParams(rawParams);
+        } catch (error) {
+            respondToPlugin(instance, requestId, null, error.message);
+            return;
+        }
+
+        const requestBody = {
+            contents: [{ role: "user", parts: [{ text: params.prompt }] }],
+            ...(params.systemInstruction
+                ? { systemInstruction: { parts: [{ text: params.systemInstruction }] } }
+                : {}),
+            ...(params.temperature !== undefined || params.maxOutputTokens !== undefined
+                ? {
+                    generationConfig: {
+                        ...(params.temperature !== undefined ? { temperature: params.temperature } : {}),
+                        ...(params.maxOutputTokens !== undefined
+                            ? { maxOutputTokens: params.maxOutputTokens }
+                            : {})
+                    }
+                }
+                : {})
+        };
+        const endpoint = new URL(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent`
+        );
+        const controller = new AbortController();
+        instance.googleRequestControllers.add(controller);
+        const timeout = window.setTimeout(() => controller.abort(), GOOGLE_REQUEST_TIMEOUT);
+
+        try {
+            const response = await fetch(endpoint.href, {
+                method: "POST",
+                mode: "cors",
+                credentials: "omit",
+                cache: "no-store",
+                redirect: "error",
+                referrerPolicy: "no-referrer",
+                headers: {
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": params.apiKey
+                },
+                body: JSON.stringify(requestBody),
+                signal: controller.signal
+            });
+            const responseText = await response.text();
+            if (responseText.length > MAX_GOOGLE_RESPONSE_SIZE) {
+                throw new Error("Google AI Studio returned an unexpectedly large response.");
+            }
+
+            let responseBody;
+            try {
+                responseBody = JSON.parse(responseText);
+            } catch {
+                throw new Error(`Google AI Studio returned an invalid response (HTTP ${response.status}).`);
+            }
+
+            if (!response.ok) {
+                const detail = isRecord(responseBody) && isRecord(responseBody.error) &&
+                    typeof responseBody.error.message === "string"
+                    ? responseBody.error.message.split(params.apiKey).join("[redacted]").slice(0, 400)
+                    : "Check the API key, model ID, and Google AI Studio quota.";
+                throw new Error(`Google AI Studio request failed (HTTP ${response.status}): ${detail}`);
+            }
+
+            const parts = isRecord(responseBody) && responseBody.candidates &&
+                responseBody.candidates[0] &&
+                responseBody.candidates[0].content &&
+                responseBody.candidates[0].content.parts;
+            const text = Array.isArray(parts)
+                ? parts.filter((part) => isRecord(part) && typeof part.text === "string")
+                    .map((part) => part.text).join("")
+                : "";
+            if (!text.trim()) {
+                const blockReason = isRecord(responseBody) && isRecord(responseBody.promptFeedback) &&
+                    typeof responseBody.promptFeedback.blockReason === "string"
+                    ? ` (${responseBody.promptFeedback.blockReason})`
+                    : "";
+                throw new Error(`Google AI Studio returned no text${blockReason}.`);
+            }
+            if (text.length > MAX_CHATBAR_OUTPUT_LENGTH) {
+                throw new Error("The generated reply is too long. Lower maxOutputTokens and try again.");
+            }
+            if (instances.get(instance.record.id) === instance) {
+                respondToPlugin(instance, requestId, { text, model: params.model }, "");
+            }
+        } catch (error) {
+            if (instances.get(instance.record.id) === instance) {
+                const message = controller.signal.aborted
+                    ? "Google AI Studio request timed out. Try again."
+                    : error.message || "Google AI Studio request failed.";
+                respondToPlugin(instance, requestId, null, message.slice(0, 600));
+            }
+        } finally {
+            window.clearTimeout(timeout);
+            instance.googleRequestControllers.delete(controller);
+        }
+    }
+
     function handlePluginRequest(instance, data) {
         if (typeof data.requestId !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(data.requestId)) {
             return;
         }
         if (!instance.ready) {
             respondToPlugin(instance, data.requestId, null, "The plugin is not connected.");
+            return;
+        }
+        if (data.apiVersion !== API_VERSION) {
+            respondToPlugin(instance, data.requestId, null, "The plugin API version is not supported.");
+            return;
+        }
+        if (data.method === "googleAiStudio.generateContent") {
+            requestGoogleAiStudioContent(instance, data.requestId, data.params)
+                .catch((error) => respondToPlugin(
+                    instance,
+                    data.requestId,
+                    null,
+                    error.message || "Google AI Studio request failed."
+                ));
             return;
         }
         if (data.method !== "notify") {
@@ -2240,7 +2490,10 @@
         }
         const messageLimit = isRecord(event.data) && event.data.type === "plugin:chatbar:result"
             ? MAX_CHATBAR_OUTPUT_LENGTH + 2048
-            : MAX_MESSAGE_LENGTH;
+            : isRecord(event.data) && event.data.type === "plugin:request" &&
+                event.data.method === "googleAiStudio.generateContent"
+                ? MAX_GOOGLE_REQUEST_MESSAGE_LENGTH
+                : MAX_MESSAGE_LENGTH;
         if (!serialized || serialized.length > messageLimit) {
             console.warn(`Ignored an oversized message from plugin "${instance.record.id}".`);
             return;

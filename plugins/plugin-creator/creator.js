@@ -42,16 +42,47 @@
         compatibility: [
           "The supplied app source is compatibility context, not an invitation to modify it. The current manifest accepts type ui only; a plugin cannot add, patch, or edit the app's main scripts.",
           "Create one importable plugins/<id>/ folder with manifest.json, index.html, and only the local assets the requested behavior needs.",
-          "The documented v1 plugin bridge supports optional chat-bar input/result and notifications. Notifications are the only supported permission and require a user grant in Manage plugins; use permissions: [] unless notifications are genuinely needed. Never invent permission names such as google-ai-studio.",
-          "Imported and direct-file plugin documents block outbound connections, and there is no plugin network bridge or general network permission. Do not claim a remote API integration works in this runtime.",
-          "There is no persistent per-plugin storage, filesystem, host DOM, chat-history, or model API. Keep temporary state in memory and state that it resets when the plugin reloads.",
+          "The v1 runtime supports optional chat-bar input/result, notifications, the narrowly scoped Google AI Studio generateContent call, and optional direct HTTPS requests. Declare only the needed permissions: add \"google-ai-studio\" for Gemini, \"notifications\" for notifications, and \"network\" for direct requests. Every permission requires a user grant in Manage plugins.",
+          "For direct requests, declare 1-12 exact HTTPS origins in networkOrigins alongside the network permission. Do not use wildcards, paths, or undeclared origins. The host enforces this list in the sandbox CSP; browser CORS rules still apply to the opaque plugin origin. Disclose which services receive plugin data.",
+          "For Google Gemini text generation, use a plugin:request postMessage with method googleAiStudio.generateContent and handle the matching host:response. The host calls only the fixed Google Generative Language API endpoint. Do not invent a JavaScript SDK or treat this bridge as arbitrary network access.",
+          "The Google bridge supports a user-provided API key, Gemini model ID, one text prompt, optional system instruction, temperature, and maxOutputTokens; it returns generated text and the model ID. It does not expose streaming, tools, arbitrary endpoints, or model calls beyond this operation.",
+          "If the plugin accepts a Google API key or rotates keys, keep the key and rotation counter in JavaScript memory only. Never write them to storage, logs, chat messages, or the ZIP. Explain that Google receives the submitted prompt and that API usage may incur charges.",
+          "An enabled and selected chat-bar plugin receives only the current composer message and referenced plugin IDs; its returned text appears as an app reply. Use this to route submitted messages through Gemini when requested. The plugin cannot read chat history or attachments.",
+          "There is no persistent per-plugin storage, filesystem, host DOM, or chat-history API. The only model access is the permission-gated Google AI Studio bridge described above. Keep temporary state in memory and state that it resets when the plugin reloads.",
           "Do not request broad device permissions. The app does not expose a general plugin device-access API; browser capabilities must not be assumed from the host app's own settings.",
           "Use the existing /plugin-id reference and chat-bar selection only when relevant. A plugin mention is not a general slash-command API.",
-          "Keep the plugin focused and compatible with the existing folder importer; do not add a marketplace, server setup, secrets, or undocumented capabilities."
+          "Keep the plugin focused and compatible with the existing folder importer; do not add a marketplace, server setup, embedded secrets, or undocumented capabilities."
         ],
+        googleAiStudioContract: {
+          permission: "google-ai-studio (user must grant it in Plugins > Manage plugins)",
+          method: "googleAiStudio.generateContent",
+          request: {
+            type: "plugin:request",
+            fields: ["channel", "pluginId", "apiVersion: 1", "per-run token", "requestId", "method", "params"],
+            params: {
+              apiKey: "Required user-supplied Google AI Studio key; keep only in JavaScript memory and never log or persist.",
+              model: "Required Gemini model ID, e.g. gemini-4-hydrogen.",
+              prompt: "Required text, 1-12,000 characters.",
+              systemInstruction: "Optional text, up to 2,000 characters.",
+              temperature: "Optional number from 0 to 2.",
+              maxOutputTokens: "Optional integer from 1 to 8,192."
+            }
+          },
+          response: {
+            type: "host:response",
+            fields: ["matching requestId", "ok", "result: { text, model } or error"]
+          },
+          restrictions: [
+            "Use the handshake token and match requestId; inspect plugin-host.js for the complete envelope and response checks.",
+            "The host calls only Google's Gemini generateContent endpoint. Direct requests are a separate network permission limited to exact, user-approved networkOrigins.",
+            "The Google bridge sends the prompt to Google and may incur API charges."
+          ]
+        },
         implementationSteps: [
           "Inspect application.files and referencedPlugins before coding.",
           "Check whether the requested behavior fits the supported pluginCapabilities. If it requires an unavailable capability, do not silently substitute or create a manifest with fake permissions; explain the specific blocker and do not provide a broken ZIP.",
+          "For external APIs, add the network permission and only the exact HTTPS origins the plugin needs in networkOrigins. Explain the provider data flow and CORS limitation; never use a wildcard or assume user approval.",
+          "For Gemini requests, use the documented host bridge and explicit permission; make API-key/session handling, provider disclosure, loading, and API error states clear in the plugin UI.",
           "For supported requests, implement accessible, responsive UI with clear empty, success, and error states.",
           "Validate the manifest against plugins/manifest.schema.json, confirm every declared asset exists, and check that the folder can be imported and enabled in Plugins > Manage plugins.",
           "Run focused syntax and package checks and report any limitation plainly."
