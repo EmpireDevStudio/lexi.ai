@@ -19,7 +19,7 @@
       </div>
       <div>
         <h1>Plugin Creator</h1>
-        <p>Shape an idea into a build-ready prompt for an AI working in this app's repository.</p>
+        <p>Turn an idea into a structured JSON brief; the chat reply adds the app and referenced plugin files.</p>
       </div>
     </header>
 
@@ -32,30 +32,33 @@
       <textarea id="pluginConstraints" name="constraints" rows="2" maxlength="4000" placeholder="Include preferred workflows, data sources, boundaries, or must-have details."></textarea>
       <div class="field-meta"><span>Unspecified choices will be called out, not invented.</span><span id="constraintsCount">0 / 4,000</span></div>
 
-      <button class="primary-button" id="generateButton" type="button">Build compatibility prompt</button>
+      <button class="primary-button" id="generateButton" type="button">Build JSON brief</button>
     </section>
 
     <section class="output-section" id="outputSection" aria-labelledby="outputTitle" hidden>
       <div class="section-heading">
         <div>
-          <h2 id="outputTitle">Your build prompt</h2>
-          <p>Copy this into an AI that can inspect and edit the app repository.</p>
+          <h2 id="outputTitle">Structured plugin brief</h2>
+          <p>The full downloadable chat artifact includes the current app source and selected plugin packages.</p>
         </div>
-        <button class="secondary-button" id="copyButton" type="button">Copy prompt</button>
+        <div class="output-actions">
+          <button class="secondary-button" id="copyButton" type="button">Copy JSON</button>
+          <button class="secondary-button" id="downloadButton" type="button">Download JSON</button>
+        </div>
       </div>
       <textarea id="promptOutput" class="prompt-output" readonly aria-label="Generated plugin build prompt"></textarea>
     </section>
 
     <section class="capabilities" aria-labelledby="capabilitiesTitle">
-      <h2 id="capabilitiesTitle">What this creator includes</h2>
+      <h2 id="capabilitiesTitle">What the prompt JSON contains</h2>
       <ul>
-        <li>The app's real v1 manifest, isolated iframe, and message-bridge contract.</li>
-        <li>Plugin folder, registry, settings, enable/disable, permission, and verification requirements.</li>
-        <li>Accessibility, responsive behavior, failure handling, and focused acceptance checks.</li>
+        <li>A concise implementation command, your plugin idea, constraints, and /plugin-id references.</li>
+        <li>The chat download adds the app's current core source files and complete source for referenced plugins.</li>
+        <li>Files attached to the idea are embedded in the JSON so another AI can use them outside this app.</li>
       </ul>
       <h3>Chat-bar abilities</h3>
-      <p>Select the sparkle icon beside the chat composer, enter a plugin idea, and press Send. The creator returns a compatibility prompt into the composer for review; it never sends that prompt to chat automatically. The chat bar passes text only—it cannot read conversation history, call an AI model, browse the network, write files, or install a generated plugin.</p>
-      <p class="scope-note">This tool drafts instructions locally. It does not create, validate, or install plugin code.</p>
+      <p>Select the sparkle icon or mention /plugin-creator in a message, attach any supporting files, and send. The app replies with a downloadable plugin-prompt.json. Slash-select other installed plugins to include their source in that JSON.</p>
+      <p class="scope-note">This tool packages a local implementation brief and source context. It does not call an AI service, create plugin code, or install a plugin. Attached files and app source remain in this browser.</p>
     </section>
 
     <p id="creatorStatus" class="creator-status" role="status" aria-live="polite"></p>

@@ -57,6 +57,7 @@
     let defaultComposerPlaceholder = "";
     let onWorkspaceChange = null;
     let onOpenSettings = null;
+    let onChatBarResult = null;
     let preferences = { version: 1, plugins: {} };
     let preferencesWarning = "";
     let records = [];
@@ -82,6 +83,119 @@
         composerStatusElement.textContent = message;
         composerStatusElement.classList.toggle("is-error", Boolean(isError));
         composerStatusElement.hidden = !message;
+    }
+
+    function getAvailablePlugins() {
+        return records.map((record) => ({
+            id: record.id,
+            name: record.manifest ? record.manifest.name : record.id,
+            description: record.manifest ? record.manifest.description : "",
+            available: !record.error,
+            enabled: !record.error && getPluginPreferences(record.id).enabled
+        }));
+    }
+
+    function getChatBarSubmissionState(requestedPluginId) {
+        const pluginId = requestedPluginId || activeChatBarPluginId;
+        const record = records.find((item) => item.id === pluginId);
+        if (!pluginId || !record || record.error || !record.manifest.chatBar ||
+            !record.manifest.chatBar.enabled) {
+            return { pluginId: "", available: false, enabled: false, ready: false, pending: false };
+        }
+
+        const instance = instances.get(pluginId);
+        return {
+            pluginId,
+            available: true,
+            enabled: getPluginPreferences(pluginId).enabled,
+            ready: Boolean(instance && instance.ready),
+            pending: Boolean(instance && instance.pendingChatBarRequestId),
+            label: record.manifest.chatBar.label
+        };
+    }
+
+    async function getPluginPromptBundles(pluginIds) {
+        if (!Array.isArray(pluginIds)) {
+            throw new Error("Plugin references must be a list.");
+        }
+        const uniqueIds = Array.from(new Set(pluginIds));
+        if (uniqueIds.length > 10 || uniqueIds.some((id) => !PLUGIN_ID_PATTERN.test(id))) {
+            throw new Error("Choose no more than 10 valid plugin references for the prompt.");
+        }
+
+        const bundles = [];
+        let totalBytes = 0;
+        for (const id of uniqueIds) {
+            const record = records.find((item) => item.id === id);
+            if (!record || record.error || !record.manifest) {
+                throw new Error(`The referenced plugin "${id}" is unavailable. Reload plugins and try again.`);
+            }
+
+            let files;
+            if (record.imported) {
+                files = await readImportedPluginFiles(id);
+            } else {
+                const assetPaths = Array.from(new Set([
+                    "manifest.json",
+                    record.manifest.entry,
+                    ...(record.manifest.assets || [])
+                ]));
+                files = [];
+                for (const path of assetPaths) {
+                    if (path === "manifest.json") {
+                        files.push({
+                            path,
+                            blob: new Blob([JSON.stringify(record.manifest, null, 2)], {
+                                type: "application/json"
+                            })
+                        });
+                        continue;
+                    }
+
+                    const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+                    const url = new URL(
+                        `plugins/${encodeURIComponent(id)}/${encodedPath}`,
+                        document.baseURI
+                    );
+                    const response = await fetch(url.href, { cache: "no-cache" });
+                    if (!response.ok) {
+                        throw new Error(`Could not read ${id}/${path} (HTTP ${response.status}).`);
+                    }
+                    files.push({ path, blob: await response.blob() });
+                }
+            }
+
+            const packagedFiles = [];
+            for (const file of files) {
+                totalBytes += file.blob.size;
+                if (totalBytes > 10 * 1024 * 1024) {
+                    throw new Error("Referenced plugin source exceeds the 10 MB prompt limit.");
+                }
+                const extension = file.path.split(".").pop().toLowerCase();
+                if (/^(?:html?|css|js|mjs|json|md|txt|csv|xml|svg|ya?ml)$/.test(extension)) {
+                    packagedFiles.push({
+                        path: file.path,
+                        encoding: "utf-8",
+                        content: await file.blob.text()
+                    });
+                } else {
+                    packagedFiles.push({
+                        path: file.path,
+                        encoding: "data-url",
+                        content: await readBlobAsDataUrl(file.blob, getImportedMimeType(file))
+                    });
+                }
+            }
+            bundles.push({
+                id,
+                name: record.manifest.name,
+                version: record.manifest.version,
+                manifest: record.manifest,
+                files: packagedFiles
+            });
+        }
+
+        return bundles;
     }
 
     function updateChatBarButtonStates() {
@@ -1169,12 +1283,13 @@
         messageInput.dispatchEvent(new Event("input", { bubbles: true }));
     }
 
-    function submitChatBarMessage(input) {
-        if (!activeChatBarPluginId) return false;
+    function submitChatBarMessage(input, context) {
+        const pluginId = context && context.pluginId ? context.pluginId : activeChatBarPluginId;
+        if (!pluginId) return false;
 
-        const record = records.find((item) => item.id === activeChatBarPluginId);
-        if (!record || !getPluginPreferences(activeChatBarPluginId).enabled) {
-            setChatBarMode("", "Enable the selected plugin in Settings before using it.", true, false);
+        const record = records.find((item) => item.id === pluginId);
+        if (!record || !getPluginPreferences(pluginId).enabled) {
+            setComposerStatus(`Enable ${record ? record.manifest.name : "this plugin"} in Settings before using it.`, true);
             return true;
         }
         if (typeof input !== "string" || !input.trim()) {
@@ -1208,30 +1323,53 @@
         }
 
         instance.pendingChatBarRequestId = requestId;
-        instance.pendingChatBarInput = input.trim();
+        instance.pendingChatBarInput = "";
+        instance.pendingChatBarContext = {
+            input: input.trim(),
+            pluginReferences: Array.isArray(context && context.pluginReferences)
+                ? context.pluginReferences.slice(0, 10)
+                : [],
+            attachments: Array.isArray(context && context.attachments)
+                ? context.attachments.slice(0, 5)
+                : [],
+            chatId: context && typeof context.chatId === "string" ? context.chatId : "",
+            requestStartedAt: context && Number.isFinite(context.requestStartedAt)
+                ? context.requestStartedAt
+                : Date.now()
+        };
         instance.chatBarTimeout = window.setTimeout(() => {
             if (instance.pendingChatBarRequestId !== requestId) return;
             instance.pendingChatBarRequestId = "";
             instance.chatBarTimeout = 0;
-            restoreChatBarInput(instance);
-            if (activeChatBarPluginId === record.id) {
-                setComposerStatus(`${record.manifest.chatBar.label} did not respond. Try again.`, true);
-            }
+            const pendingContext = instance.pendingChatBarContext;
+            instance.pendingChatBarContext = null;
+            const error = `${record.manifest.chatBar.label} did not respond.`;
+            setComposerStatus(`${error} Check the plugin and try again.`, true);
+            Promise.resolve(onChatBarResult({
+                pluginId: record.id,
+                ...pendingContext,
+                error
+            })).catch((callbackError) => console.error("Could not display the plugin reply.", callbackError));
         }, CHATBAR_RESPONSE_TIMEOUT);
 
-        if (!sendToPlugin(instance, "host:chatbar:submit", { requestId, input: input.trim() })) {
+        const pluginReferences = instance.pendingChatBarContext.pluginReferences;
+        if (!sendToPlugin(instance, "host:chatbar:submit", {
+            requestId,
+            input: input.trim(),
+            pluginReferences
+        })) {
             window.clearTimeout(instance.chatBarTimeout);
             instance.chatBarTimeout = 0;
             instance.pendingChatBarRequestId = "";
-            restoreChatBarInput(instance);
+            instance.pendingChatBarContext = null;
             setComposerStatus("The plugin could not be contacted. Try again.", true);
-            return true;
+            return "handled";
         }
 
         messageInput.value = "";
         messageInput.style.height = "auto";
         setComposerStatus(`${record.manifest.chatBar.label} is building your prompt...`, false);
-        return true;
+        return "submitted";
     }
 
     function handleChatBarResult(instance, data) {
@@ -1243,25 +1381,39 @@
         window.clearTimeout(instance.chatBarTimeout);
         instance.chatBarTimeout = 0;
         instance.pendingChatBarRequestId = "";
+        const pendingContext = instance.pendingChatBarContext || {};
+        instance.pendingChatBarContext = null;
         if (typeof data.error === "string" && data.error.length > 0) {
-            restoreChatBarInput(instance);
             setComposerStatus(data.error.trim().slice(0, 300) || "The plugin could not build a prompt.", true);
+            Promise.resolve(onChatBarResult({
+                pluginId: instance.record.id,
+                ...pendingContext,
+                error: data.error.trim().slice(0, 300)
+            })).catch((callbackError) => console.error("Could not display the plugin reply.", callbackError));
             return;
         }
         if (typeof data.output !== "string" || !data.output.trim() ||
             data.output.length > MAX_CHATBAR_OUTPUT_LENGTH) {
-            restoreChatBarInput(instance);
-            setComposerStatus("The plugin returned an invalid prompt. Open it from the Plugins menu to retry.", true);
+            const error = "The plugin returned an invalid response. Open it from the Plugins menu to retry.";
+            setComposerStatus(error, true);
+            Promise.resolve(onChatBarResult({
+                pluginId: instance.record.id,
+                ...pendingContext,
+                error
+            })).catch((callbackError) => console.error("Could not display the plugin reply.", callbackError));
             return;
         }
 
-        instance.pendingChatBarInput = "";
         const label = instance.record.manifest.chatBar.label;
-        setChatBarMode("", "", false, false);
-        messageInput.value = data.output;
-        messageInput.dispatchEvent(new Event("input", { bubbles: true }));
-        messageInput.focus();
-        setComposerStatus(`${label} returned a prompt. Review it in the composer; it has not been sent.`, false);
+        if (activeChatBarPluginId === instance.record.id) {
+            setChatBarMode("", "", false, false);
+        }
+        setComposerStatus(`${label} replied.`, false);
+        Promise.resolve(onChatBarResult({
+            pluginId: instance.record.id,
+            ...pendingContext,
+            output: data.output
+        })).catch((callbackError) => console.error("Could not display the plugin reply.", callbackError));
     }
 
     function stopPlugin(id) {
@@ -1272,7 +1424,16 @@
 
         window.clearTimeout(instance.readyTimeout);
         window.clearTimeout(instance.chatBarTimeout);
-        restoreChatBarInput(instance);
+        if (instance.pendingChatBarRequestId && instance.pendingChatBarContext) {
+            const pendingContext = instance.pendingChatBarContext;
+            instance.pendingChatBarRequestId = "";
+            instance.pendingChatBarContext = null;
+            Promise.resolve(onChatBarResult({
+                pluginId: id,
+                ...pendingContext,
+                error: "The plugin stopped before it could finish."
+            })).catch((callbackError) => console.error("Could not display the plugin reply.", callbackError));
+        }
         instance.frame.remove();
         instance.objectUrls.forEach((url) => URL.revokeObjectURL(url));
         if (instance.record.workspaceFrameContainer) {
@@ -1429,6 +1590,7 @@
             objectUrls: [],
             pendingChatBarRequestId: "",
             pendingChatBarInput: "",
+            pendingChatBarContext: null,
             chatBarTimeout: 0
         };
         instances.set(record.id, instance);
@@ -1908,6 +2070,7 @@
         defaultComposerPlaceholder = messageInput ? messageInput.placeholder : "";
         onWorkspaceChange = options.onWorkspaceChange;
         onOpenSettings = options.onOpenSettings;
+        onChatBarResult = options.onChatBarResult;
 
         if (!listElement || !statusElement || !reloadButton || !importButton || !importInput ||
             !navigationElement ||
@@ -1915,7 +2078,8 @@
             !workspaceNoticeElement || !workspaceNoticeTextElement ||
             !workspaceNoticeSettingsButton || !workspaceFrameHost ||
             !chatBarElement || !messageInput || !sendButton || !composerStatusElement ||
-            typeof onWorkspaceChange !== "function" || typeof onOpenSettings !== "function") {
+            typeof onWorkspaceChange !== "function" || typeof onOpenSettings !== "function" ||
+            typeof onChatBarResult !== "function") {
             throw new Error("Plugin manager elements are missing from the page.");
         }
 
@@ -1937,5 +2101,12 @@
         reloadPlugins();
     }
 
-    window.ChatPluginHost = Object.freeze({ initialize, closePluginWorkspace, submitChatBarMessage });
+    window.ChatPluginHost = Object.freeze({
+        initialize,
+        closePluginWorkspace,
+        submitChatBarMessage,
+        getAvailablePlugins,
+        getChatBarSubmissionState,
+        getPluginPromptBundles
+    });
 })();

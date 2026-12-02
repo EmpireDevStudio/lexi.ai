@@ -1,6 +1,6 @@
 # Plugin Creator: 300-question design review
 
-This review separates the Plugin Creator's **core** job from supporting decisions and future possibilities. Each numbered item is one discovery question with three stages. It is a design aid, not a feature checklist: future-stage questions do not authorize new host capabilities. The shipped creator stays focused on generating a repository-aware implementation prompt; it does not generate or install code.
+This review separates the Plugin Creator's **core** job from supporting decisions and future possibilities. Each numbered item is one discovery question with three stages. It is a design aid, not a feature checklist: future-stage questions do not authorize new host capabilities. The creator produces a structured JSON implementation brief and, from the chat composer, packages it with app and referenced-plugin source; it does not generate or install code.
 
 ## 1. Product purpose
 1. Core: What user outcome must the creator enable? Supporting: How will a user recognize success? Future: Which adjacent outcomes might matter?
@@ -367,9 +367,9 @@ This review separates the Plugin Creator's **core** job from supporting decision
 The shipped feature follows these core answers:
 
 - The creator is a **local prompt builder**, not an AI service, code generator, plugin validator, installer, or marketplace.
-- It takes a required idea and optional constraints, validates bounded text, and produces one editable/copyable compatibility prompt.
+- It takes a required idea and optional constraints, validates bounded text, and produces an editable/copyable JSON compatibility brief. The chat flow can add user attachments and exact app and referenced-plugin source files to a downloadable package.
 - The generated prompt is specific to the current vanilla-JavaScript app, explicit plugin registry, v1 manifest, sandboxed UI iframe, permission grants, and narrow postMessage bridge. It tells the implementing AI to inspect the repository and trust current source over stale prompt assumptions.
-- Chat-bar use sends only the user's text to an enabled plugin. The creator returns prompt text to the composer for review; the host never auto-sends it, and the plugin cannot read chat history or invoke an AI.
+- Chat-bar use sends bounded user text and referenced plugin IDs to an enabled plugin. A plugin result appears as an app message, not as composer text. The host never auto-sends it; the plugin cannot read chat history, attachments, or invoke an AI.
 - The plugin workspace documents this exact capability and its limits. Existing plugin settings continue to own enable/disable and permission controls.
 - The first release avoids persistent idea storage, network access, new host permissions, automatic plugin generation, speculative plugin types, and unverified “100% compatibility” promises.
 - Acceptance depends on valid packaging, output limits, clear recovery, clipboard fallback, keyboard and screen-reader access, responsive layout, plugin lifecycle behavior, and preservation of normal chat use.

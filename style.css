@@ -8,7 +8,7 @@
   --border-thin: rgba(182, 152, 126, 0.25);
   --border-strong: rgba(182, 152, 126, 0.42);
   --text-main: #2d2622;
-  --text-muted: #84776e;
+  --text-muted: #75665d;
   --accent: #d9823b;
   --accent-hover: #c5712c;
   --danger: #b84a39;
@@ -656,7 +656,7 @@ textarea {
   inset: 0;
   width: 100%;
   height: 100%;
-  z-index: 2;
+  z-index: 0;
   pointer-events: none;
 }
 
@@ -673,6 +673,7 @@ textarea {
 .empty-state {
   position: absolute;
   inset: 0;
+  z-index: 1;
   display: grid;
   place-items: center;
   padding: 24px;
@@ -727,6 +728,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  scroll-behavior: smooth;
 }
 
 .message-row {
@@ -735,13 +737,14 @@ textarea {
   animation: fadeSlideUp 0.18s ease-out;
 }
 
+.message-row-assistant {
+  justify-content: flex-start;
+}
+
 .message-bubble {
   max-width: min(680px, 86%);
   padding: 8px 12px;
   border-radius: 16px 16px 4px 16px;
-  background: rgba(247, 230, 212, 0.78);
-  border: 1px solid var(--border-thin);
-  backdrop-filter: blur(5px);
   color: var(--text-main);
   font-size: 14px;
   font-weight: 300;
@@ -749,12 +752,210 @@ textarea {
   word-break: break-word;
 }
 
+.message-bubble-user {
+  border: 1px solid #f0d7c3;
+  border-radius: 16px 16px 4px 16px;
+  background: #faeadc;
+}
+
+.message-bubble-assistant {
+  border: 1px solid #d98440;
+  border-radius: 16px 16px 16px 4px;
+  background: #e49350;
+  color: #382315;
+}
+
+.message-text {
+  white-space: pre-wrap;
+}
+
 .message-time {
   display: block;
   margin-top: 3px;
   font-size: 10px;
-  color: var(--text-muted);
+  color: #735d4d;
   text-align: right;
+}
+
+.message-bubble-assistant .message-time {
+  color: #382315;
+  text-align: left;
+}
+
+.message-file {
+  width: min(380px, 100%);
+  margin-top: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(76, 52, 33, 0.2);
+  border-radius: var(--radius-md);
+  background: rgba(255, 253, 250, 0.86);
+  color: var(--text-main);
+  white-space: normal;
+}
+
+.message-file-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 9px;
+}
+
+.message-file-icon {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  background: #f7e6d4;
+  color: #9a5722;
+}
+
+.message-file-icon svg {
+  width: 17px;
+  height: 17px;
+}
+
+.message-file-copy {
+  display: block;
+  min-width: 0;
+}
+
+.message-file-name,
+.message-file-meta {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message-file-name {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.message-file-meta {
+  color: #675447;
+  font-size: 10px;
+}
+
+.message-file-preview {
+  max-height: 150px;
+  overflow: auto;
+  border-top: 1px solid rgba(76, 52, 33, 0.12);
+  border-bottom: 1px solid rgba(76, 52, 33, 0.12);
+  color: #45372d;
+  font-size: 11px;
+}
+
+.message-file-preview > pre {
+  max-height: 145px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  font: 10px/1.45 ui-monospace, "Cascadia Code", Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.message-file-image {
+  display: block;
+  width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  cursor: zoom-in;
+}
+
+.message-file-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 6px 9px;
+}
+
+.message-file-action {
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #8d4a19;
+  font: inherit;
+  font-size: 11px;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.message-file-action:hover {
+  color: #60310f;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.message-file-action:disabled {
+  color: #73675f;
+  cursor: wait;
+}
+
+.file-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.file-preview-table th,
+.file-preview-table td {
+  max-width: 200px;
+  padding: 4px 7px;
+  overflow: hidden;
+  border-right: 1px solid rgba(76, 52, 33, 0.1);
+  border-bottom: 1px solid rgba(76, 52, 33, 0.1);
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.file-preview-table th {
+  background: #faeadc;
+  font-weight: 500;
+}
+
+.typing-bubble {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 94px;
+  padding-block: 9px;
+}
+
+.typing-label {
+  color: #382315;
+  font-size: 12px;
+}
+
+.typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.typing-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #55391f;
+  animation: typingPulse 1s ease-in-out infinite;
+}
+
+.typing-dots i:nth-child(2) {
+  animation-delay: 0.14s;
+}
+
+.typing-dots i:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
+@keyframes typingPulse {
+  0%, 60%, 100% { opacity: 0.42; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-3px); }
 }
 
 @keyframes fadeSlideUp {
@@ -773,6 +974,133 @@ textarea {
   position: relative;
   z-index: 2;
   padding: 8px clamp(16px, 4vw, 48px) 12px;
+}
+
+.plugin-mention-popup {
+  position: fixed;
+  z-index: 20;
+  top: 8px;
+  left: 16px;
+  width: min(340px, calc(100vw - 32px));
+  max-height: 280px;
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-page);
+  box-shadow: 0 8px 26px rgba(45, 38, 34, 0.14);
+}
+
+.plugin-mention-popup[hidden],
+.composer-attachments[hidden] {
+  display: none;
+}
+
+.plugin-mention-option {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plugin-mention-option:hover,
+.plugin-mention-option[aria-selected="true"] {
+  background: var(--bg-active);
+}
+
+.plugin-mention-name {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-mention-id {
+  flex: 0 0 auto;
+  color: #675447;
+  font-size: 10px;
+}
+
+.plugin-mention-empty {
+  padding: 9px;
+  color: #675447;
+  font-size: 12px;
+}
+
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.composer-attachment {
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px 7px 3px 9px;
+  border: 1px solid var(--border-thin);
+  border-radius: var(--radius-pill);
+  background: rgba(253, 248, 242, 0.9);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-main);
+  font-size: 10px;
+}
+
+.composer-attachment > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-attachment-remove {
+  flex: 0 0 auto;
+  padding: 2px 3px;
+  border: 0;
+  background: transparent;
+  color: #7d4117;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.composer-attach-btn {
+  width: 30px;
+  height: 32px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.composer-attach-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+.composer-attach-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.composer-attach-btn:disabled {
+  cursor: wait;
+  opacity: 0.55;
 }
 
 .composer-bar {
@@ -859,6 +1187,10 @@ textarea {
   padding: 6px 0;
 }
 
+.composer-input:disabled {
+  cursor: wait;
+}
+
 .composer-input::placeholder {
   color: var(--text-muted);
 }
@@ -870,7 +1202,7 @@ textarea {
   border: none;
   border-radius: 50%;
   background: var(--accent);
-  color: #ffffff;
+  color: #28170d;
   display: grid;
   place-items: center;
   cursor: pointer;
@@ -885,10 +1217,90 @@ textarea {
   transform: scale(0.94);
 }
 
+.send-btn:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
 .send-btn svg {
   width: 15px;
   height: 15px;
   transform: translateX(-1px);
+}
+
+.file-preview-dialog {
+  width: min(900px, calc(100vw - 32px));
+  max-width: 900px;
+  max-height: min(88vh, 900px);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-page);
+  color: var(--text-main);
+}
+
+.file-preview-dialog::backdrop {
+  background: rgba(45, 38, 34, 0.42);
+}
+
+.file-preview-header {
+  min-height: 48px;
+  padding: 6px 10px 6px 16px;
+  border-bottom: 1px solid var(--border-thin);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.file-preview-header h2 {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 450;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-preview-content {
+  max-height: calc(88vh - 100px);
+  padding: 12px;
+  overflow: auto;
+}
+
+.file-preview-content img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(88vh - 140px);
+  margin: 0 auto;
+  object-fit: contain;
+}
+
+.file-preview-content pre {
+  max-height: calc(88vh - 130px);
+  margin: 0;
+  overflow: auto;
+  color: var(--text-main);
+  font: 12px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.file-preview-download {
+  display: inline-flex;
+  min-height: 34px;
+  margin: 0 12px 12px;
+  padding: 6px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #fff;
+  align-items: center;
+  font-size: 11px;
+  text-decoration: none;
+}
+
+.file-preview-download:hover {
+  background: var(--accent-hover);
 }
 
 @media (max-width: 480px) {
@@ -909,6 +1321,21 @@ textarea {
   .composer-plugin-btn {
     width: 30px;
     height: 30px;
+  }
+
+  .composer-attach-btn {
+    width: 26px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .messages-scroll {
+    scroll-behavior: auto;
+  }
+
+  .message-row,
+  .typing-dots i {
+    animation: none;
   }
 }
 
@@ -1006,6 +1433,11 @@ textarea {
   color: var(--plugin-text-muted);
   font-size: 11px;
   line-height: 1.45;
+}
+
+.plugin-manager-description,
+.plugin-manager-status {
+  font-size: 12px;
 }
 
 .plugin-manager-status.is-error,
