@@ -48,6 +48,7 @@
         "enum": [
           "notifications",
           "google-ai-studio",
+          "conversation-context",
           "network"
         ]
       }
@@ -56,7 +57,7 @@
       "type": "array",
       "uniqueItems": true,
       "minItems": 1,
-      "maxItems": 12,
+      "maxItems": 50,
       "items": {
         "type": "string",
         "maxLength": 256,

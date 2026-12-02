@@ -42,19 +42,20 @@
         compatibility: [
           "The supplied app source is compatibility context, not an invitation to modify it. The current manifest accepts type ui only; a plugin cannot add, patch, or edit the app's main scripts.",
           "Create one importable plugins/<id>/ folder with manifest.json, index.html, and only the local assets the requested behavior needs.",
-          "The v1 runtime supports optional chat-bar input/result, notifications, the narrowly scoped Google AI Studio generateContent call, and optional direct HTTPS requests. Declare only the needed permissions: add \"google-ai-studio\" for Gemini, \"notifications\" for notifications, and \"network\" for direct requests. Every permission requires a user grant in Manage plugins.",
-          "For direct requests, declare 1-12 exact HTTPS origins in networkOrigins alongside the network permission. Do not use wildcards, paths, or undeclared origins. The host enforces this list in the sandbox CSP; browser CORS rules still apply to the opaque plugin origin. Disclose which services receive plugin data.",
+          "The v1 runtime supports optional chat-bar input/result, permission-gated active-conversation context, notifications, the narrowly scoped Google AI Studio generateContent call, and direct HTTPS requests. Plugins may start with partial permissions. When a supported capability is used without a saved grant, the host asks the user and saves approval per plugin; plugins must handle denial and errors without breaking.",
+          "Supported permission IDs are \"notifications\", \"google-ai-studio\", \"conversation-context\", and \"network\". Use plugin:request with method permissions.request and params { permissions: [\"network\"], networkOrigins: [\"https://exact-origin.example\"] } before direct requests for predictable UX. Ask only for exact HTTPS origins needed now; no wildcards, paths, or HTTP. The user approves each new origin, the host updates sandbox CSP and restarts the plugin, and browser CORS still applies to the opaque origin. If an unapproved HTTPS request is blocked first, the host may prompt for that exact origin; preserve the user's action and tell them to retry after reconnect. Disclose which services receive plugin data.",
           "For Google Gemini text generation, use a plugin:request postMessage with method googleAiStudio.generateContent and handle the matching host:response. The host calls only the fixed Google Generative Language API endpoint. Do not invent a JavaScript SDK or treat this bridge as arbitrary network access.",
-          "The Google bridge supports a user-provided API key, Gemini model ID, one text prompt, optional system instruction, temperature, and maxOutputTokens; it returns generated text and the model ID. It does not expose streaming, tools, arbitrary endpoints, or model calls beyond this operation.",
-          "If the plugin accepts a Google API key or rotates keys, keep the key and rotation counter in JavaScript memory only. Never write them to storage, logs, chat messages, or the ZIP. Explain that Google receives the submitted prompt and that API usage may incur charges.",
-          "An enabled and selected chat-bar plugin receives only the current composer message and referenced plugin IDs; its returned text appears as an app reply. Use this to route submitted messages through Gemini when requested. The plugin cannot read chat history or attachments.",
-          "There is no persistent per-plugin storage, filesystem, host DOM, or chat-history API. The only model access is the permission-gated Google AI Studio bridge described above. Keep temporary state in memory and state that it resets when the plugin reloads.",
+          "The Google bridge supports a user-provided API key, Gemini model ID, a text prompt up to 200,000 characters, optional system instruction, up to 10 inline PDF/image attachments (each up to 5 MiB, 12 MiB total), temperature, and maxOutputTokens; it returns generated text and the model ID. It does not expose streaming, tools, arbitrary endpoints, or model calls beyond this operation.",
+          "If the plugin accepts a Google API key or rotates keys, keep the key and rotation counter in JavaScript memory only. Never write them to storage, logs, chat messages, or the ZIP. Explain that Google receives the submitted prompt and files and that API usage may incur charges.",
+          "An enabled and selected chat-bar plugin always receives the current composer message and referenced plugin IDs. It receives prior user/assistant messages and attachment blobs only after the user grants \"conversation-context\". The host scopes this data to the active chat and bounds it to 100 recent messages, 100,000 text characters, 10 attachments, and 12 MiB total; omitted counts are provided. If context is needed but not yet granted, request conversation-context and ask the user to submit the chat-bar request again. Its returned text appears as an app reply.",
+          "The event field is host:chatbar:submit.conversationContext with version, messages [{ role, text, attachments: [{ name, mimeType, size, blob }] }], current-composer attachments in a separate attachments array, and omittedMessages/omittedAttachments counts. Read text files locally from Blob; only send supported PDF/image attachments through the Google bridge. Include only relevant context in the prompt and disclose any provider data flow.",
+          "There is no persistent per-plugin storage, filesystem, host DOM, access to other chats, or general chat-history API. Active-chat context is available only through the explicit conversation-context permission. The only model access is the permission-gated Google AI Studio bridge described above. Keep temporary state in memory and state that it resets when the plugin reloads.",
           "Do not request broad device permissions. The app does not expose a general plugin device-access API; browser capabilities must not be assumed from the host app's own settings.",
           "Use the existing /plugin-id reference and chat-bar selection only when relevant. A plugin mention is not a general slash-command API.",
           "Keep the plugin focused and compatible with the existing folder importer; do not add a marketplace, server setup, embedded secrets, or undocumented capabilities."
         ],
         googleAiStudioContract: {
-          permission: "google-ai-studio (user must grant it in Plugins > Manage plugins)",
+          permission: "google-ai-studio (the host asks before the first Gemini request; the user may also grant it in Manage plugins)",
           method: "googleAiStudio.generateContent",
           request: {
             type: "plugin:request",
@@ -62,7 +63,8 @@
             params: {
               apiKey: "Required user-supplied Google AI Studio key; keep only in JavaScript memory and never log or persist.",
               model: "Required Gemini model ID, e.g. gemini-4-hydrogen.",
-              prompt: "Required text, 1-12,000 characters.",
+              prompt: "Required text, 1-200,000 characters.",
+              attachments: "Optional array of up to 10 { mimeType, data } base64 items: application/pdf or image/jpeg, image/png, image/webp, image/heic, image/heif. Each is at most 5 MiB; total is at most 12 MiB.",
               systemInstruction: "Optional text, up to 2,000 characters.",
               temperature: "Optional number from 0 to 2.",
               maxOutputTokens: "Optional integer from 1 to 8,192."
@@ -75,14 +77,32 @@
           restrictions: [
             "Use the handshake token and match requestId; inspect plugin-host.js for the complete envelope and response checks.",
             "The host calls only Google's Gemini generateContent endpoint. Direct requests are a separate network permission limited to exact, user-approved networkOrigins.",
-            "The Google bridge sends the prompt to Google and may incur API charges."
+            "The Google bridge sends the prompt and any inline files to Google and may incur API charges."
+          ]
+        },
+        permissionRequestContract: {
+          method: "permissions.request",
+          supportedPermissions: ["notifications", "google-ai-studio", "conversation-context", "network"],
+          params: {
+            permissions: "Required unique list of one or more supported permission IDs.",
+            networkOrigins: "Optional list of up to 50 exact HTTPS origins; include network in permissions. No wildcards, paths, or HTTP."
+          },
+          response: {
+            approved: "{ granted: true, restartRequired, nextRequestRequired, networkOrigins? }",
+            denied: "{ ok: false, error, errorCode, recovery? }"
+          },
+          behavior: [
+            "The host prompts the user and saves approval per plugin; do not assume approval.",
+            "A new network origin restarts the plugin so the host can update CSP. Wait for reconnect and retry the blocked action, including when approval followed an automatic prompt for a CSP-blocked HTTPS request.",
+            "After conversation-context is granted, ask the user to submit the chat-bar request again to include context.",
+            "Supported permission IDs do not imply support for arbitrary host APIs, device permissions, host DOM access, or filesystem access."
           ]
         },
         implementationSteps: [
           "Inspect application.files and referencedPlugins before coding.",
           "Check whether the requested behavior fits the supported pluginCapabilities. If it requires an unavailable capability, do not silently substitute or create a manifest with fake permissions; explain the specific blocker and do not provide a broken ZIP.",
-          "For external APIs, add the network permission and only the exact HTTPS origins the plugin needs in networkOrigins. Explain the provider data flow and CORS limitation; never use a wildcard or assume user approval.",
-          "For Gemini requests, use the documented host bridge and explicit permission; make API-key/session handling, provider disclosure, loading, and API error states clear in the plugin UI.",
+          "For external APIs, request the network permission and only the exact HTTPS origins the plugin needs through permissions.request before fetching. If the host prompts after a CSP-blocked HTTPS request, explain that the plugin restarts and the user must retry. Explain provider data flow and the CORS limitation; never use a wildcard or assume user approval.",
+          "For Gemini requests, use the documented host bridge; it asks for Google AI Studio approval when first needed. Make API-key/session handling, provider disclosure, loading, permission-denied, and API error states clear in the plugin UI.",
           "For supported requests, implement accessible, responsive UI with clear empty, success, and error states.",
           "Validate the manifest against plugins/manifest.schema.json, confirm every declared asset exists, and check that the folder can be imported and enabled in Plugins > Manage plugins.",
           "Run focused syntax and package checks and report any limitation plainly."

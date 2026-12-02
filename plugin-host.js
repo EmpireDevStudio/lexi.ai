@@ -6,14 +6,22 @@
     const PREFERENCES_KEY = "three_cat_chat_plugin_preferences_v1";
     const MAX_MESSAGE_LENGTH = 16384;
     const MAX_CHATBAR_INPUT_LENGTH = 12000;
+    const MAX_CHATBAR_CONTEXT_MESSAGES = 100;
+    const MAX_CHATBAR_CONTEXT_TEXT_LENGTH = 100000;
+    const MAX_CHATBAR_CONTEXT_ATTACHMENTS = 10;
+    const MAX_CHATBAR_CONTEXT_ATTACHMENT_BYTES = 12 * 1024 * 1024;
+    const MAX_CHATBAR_CONTEXT_ATTACHMENT_SIZE = 5 * 1024 * 1024;
     const MAX_CHATBAR_OUTPUT_LENGTH = 50000;
-    const MAX_GOOGLE_REQUEST_MESSAGE_LENGTH = 32 * 1024;
+    const MAX_GOOGLE_REQUEST_MESSAGE_LENGTH = 18 * 1024 * 1024;
     const CHATBAR_RESPONSE_TIMEOUT = 20000;
     const GOOGLE_CHATBAR_RESPONSE_TIMEOUT = 105000;
     const GOOGLE_REQUEST_TIMEOUT = 90000;
     const MAX_GOOGLE_API_KEY_LENGTH = 256;
-    const MAX_GOOGLE_PROMPT_LENGTH = 12000;
+    const MAX_GOOGLE_PROMPT_LENGTH = 200000;
     const MAX_GOOGLE_SYSTEM_INSTRUCTION_LENGTH = 2000;
+    const MAX_GOOGLE_INLINE_ATTACHMENT_COUNT = 10;
+    const MAX_GOOGLE_INLINE_ATTACHMENT_SIZE = 5 * 1024 * 1024;
+    const MAX_GOOGLE_INLINE_ATTACHMENT_BYTES = 12 * 1024 * 1024;
     const MAX_GOOGLE_RESPONSE_SIZE = 1024 * 1024;
     const IMPORT_DATABASE_NAME = "three-cat-chat-plugin-imports";
     const IMPORT_DATABASE_VERSION = 2;
@@ -23,14 +31,23 @@
     const MAX_IMPORTED_FILES = 500;
     const MAX_IMPORTED_FILE_SIZE = 10 * 1024 * 1024;
     const MAX_IMPORTED_PACKAGE_SIZE = 25 * 1024 * 1024;
-    const MAX_NETWORK_ORIGINS = 12;
+    const MAX_NETWORK_ORIGINS = 50;
     const MAX_NETWORK_ORIGIN_LENGTH = 256;
     const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
     const SUPPORTED_PERMISSIONS = {
         notifications: "Show short in-app notifications.",
         "google-ai-studio": "Send plugin prompts to Google's Gemini API. Requires your own API key; usage may incur charges.",
-        network: "Connect only to this plugin's declared HTTPS origins. Browser CORS rules still apply."
+        "conversation-context": "Share up to 100 recent messages (100,000 text characters) and 10 files (5 MiB each, 12 MiB total) from the active chat with this plugin for chat-bar requests. It may send this data to services allowed by its other permissions.",
+        network: "Connect to exact HTTPS origins approved for this plugin. Browser CORS rules still apply."
     };
+    const GOOGLE_INLINE_ATTACHMENT_TYPES = new Set([
+        "application/pdf",
+        "image/heic",
+        "image/heif",
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+    ]);
     const CHATBAR_ICON_PATHS = {
         sparkles: [
             "M12 3 14.1 9.9 21 12l-6.9 2.1L12 21l-2.1-6.9L3 12l6.9-2.1L12 3Z",
@@ -161,10 +178,12 @@
         }
 
         const instance = instances.get(pluginId);
+        const preferences = getPluginPreferences(pluginId);
         return {
             pluginId,
             available: true,
-            enabled: getPluginPreferences(pluginId).enabled,
+            enabled: preferences.enabled,
+            contextGranted: preferences.grants.includes("conversation-context"),
             ready: Boolean(instance && instance.ready),
             pending: Boolean(instance && instance.pendingChatBarRequestId),
             label: record.manifest.chatBar.label
@@ -569,7 +588,13 @@
 
             normalized.plugins[id] = {
                 enabled: settings.enabled,
-                grants: Array.from(new Set(settings.grants)),
+                grants: Array.from(new Set(settings.grants.filter((permission) =>
+                    Object.prototype.hasOwnProperty.call(SUPPORTED_PERMISSIONS, permission)
+                ))),
+                networkOrigins: Array.isArray(settings.networkOrigins)
+                    ? Array.from(new Set(settings.networkOrigins.filter(isAllowedNetworkOrigin)))
+                        .slice(0, MAX_NETWORK_ORIGINS)
+                    : [],
                 showInChatBar: settings.showInChatBar !== false
             };
         }
@@ -592,6 +617,7 @@
         return preferences.plugins[id] || {
             enabled: false,
             grants: [],
+            networkOrigins: [],
             showInChatBar: true
         };
     }
@@ -730,6 +756,7 @@
         }
 
         return url.protocol === "https:" &&
+            !origin.includes("*") &&
             url.origin === origin &&
             url.username === "" &&
             url.password === "" &&
@@ -1279,6 +1306,96 @@
             );
         });
 
+        const formSubmitBridgeCode = [
+            "(function () {",
+            "  function isSubmitter(element) {",
+            "    return element instanceof HTMLButtonElement",
+            "      ? element.type === \"submit\"",
+            "      : element instanceof HTMLInputElement && (element.type === \"submit\" || element.type === \"image\");",
+            "  }",
+            "  function dispatchSubmit(form, submitter) {",
+            "    if (!form.noValidate && !(submitter && submitter.formNoValidate)) {",
+            "      const valid = typeof form.reportValidity === \"function\" ? form.reportValidity() : form.checkValidity();",
+            "      if (!valid) return;",
+            "    }",
+            "    const submitEvent = typeof SubmitEvent === \"function\"",
+            "      ? new SubmitEvent(\"submit\", { bubbles: true, cancelable: true, submitter: submitter || null })",
+            "      : new Event(\"submit\", { bubbles: true, cancelable: true });",
+            "    form.dispatchEvent(submitEvent);",
+            "  }",
+            "  document.addEventListener(\"click\", function (event) {",
+            "    const target = event.target;",
+            "    if (!(target instanceof Element)) return;",
+            "    const submitter = target.closest(\"button, input[type='submit'], input[type='image']\");",
+            "    if (!isSubmitter(submitter) || submitter.disabled || !submitter.form) return;",
+            "    event.preventDefault();",
+            "    dispatchSubmit(submitter.form, submitter);",
+            "  }, true);",
+            "  document.addEventListener(\"keydown\", function (event) {",
+            "    const target = event.target;",
+            "    if (event.key !== \"Enter\" || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||",
+            "        !(target instanceof HTMLInputElement) || !target.form ||",
+            "        ![\"text\", \"search\", \"email\", \"url\", \"tel\", \"password\", \"number\"].includes(target.type)) return;",
+            "    event.preventDefault();",
+            "    const submitter = Array.from(target.form.elements).find((element) => isSubmitter(element) && !element.disabled) || null;",
+            "    dispatchSubmit(target.form, submitter);",
+            "  }, true);",
+            "}());"
+        ].join("\n");
+        const formSubmitBridge = pluginDocument.createElement("script");
+        formSubmitBridge.src = `data:text/javascript;base64,${btoa(formSubmitBridgeCode)}`;
+        const firstPluginScript = pluginDocument.querySelector("script");
+        if (firstPluginScript) {
+            firstPluginScript.before(formSubmitBridge);
+        } else {
+            pluginDocument.head.append(formSubmitBridge);
+        }
+
+        const networkPermissionBridgeCode = [
+            "(function () {",
+            `  const channel = ${JSON.stringify(CHANNEL)};`,
+            `  const pluginId = ${JSON.stringify(expectedPluginId)};`,
+            "  let token = \"\";",
+            "  const queuedOrigins = new Set();",
+            "  function report(origin) {",
+            "    if (!token) {",
+            "      if (queuedOrigins.size < 10) queuedOrigins.add(origin);",
+            "      return;",
+            "    }",
+            "    window.parent.postMessage({",
+            "      channel, type: \"plugin:network:blocked\", pluginId, apiVersion: 1, token, origin",
+            "    }, \"*\");",
+            "  }",
+            "  window.addEventListener(\"message\", function (event) {",
+            "    const data = event.data;",
+            "    if (event.source !== window.parent || !data || data.channel !== channel ||",
+            "        data.pluginId !== pluginId || data.type !== \"host:connect\" ||",
+            "        data.apiVersion !== 1 || typeof data.token !== \"string\" || !/^[a-f0-9]{48}$/.test(data.token)) return;",
+            "    token = data.token;",
+            "    queuedOrigins.forEach(report);",
+            "    queuedOrigins.clear();",
+            "  });",
+            "  document.addEventListener(\"securitypolicyviolation\", function (event) {",
+            "    if (!event.isTrusted || event.effectiveDirective !== \"connect-src\" ||",
+            "        typeof event.blockedURI !== \"string\") return;",
+            "    try {",
+            "      const url = new URL(event.blockedURI);",
+            "      if (url.protocol === \"https:\") report(url.origin);",
+            "    } catch {",
+            "      return;",
+            "    }",
+            "  });",
+            "}());"
+        ].join("\n");
+        const networkPermissionBridge = pluginDocument.createElement("script");
+        networkPermissionBridge.src = `data:text/javascript;base64,${btoa(networkPermissionBridgeCode)}`;
+        const firstInjectedScript = pluginDocument.querySelector("script");
+        if (firstInjectedScript) {
+            firstInjectedScript.before(networkPermissionBridge);
+        } else {
+            pluginDocument.head.append(networkPermissionBridge);
+        }
+
         const documentHtml = `<!doctype html>\n${pluginDocument.documentElement.outerHTML}`;
         const documentUrl = await readBlobAsDataUrl(
             new Blob([documentHtml], { type: "text/html;charset=utf-8" }),
@@ -1363,7 +1480,6 @@
 
         const saved = getPluginPreferences(id);
         const grants = saved.grants.filter((permission) =>
-            manifest.permissions.includes(permission) &&
             Object.prototype.hasOwnProperty.call(SUPPORTED_PERMISSIONS, permission)
         );
 
@@ -1372,12 +1488,18 @@
             manifest,
             entryUrl: entryUrl.href,
             imported: Boolean(importedPackage),
-            saved: { enabled: saved.enabled, grants },
+            saved: {
+                enabled: saved.enabled,
+                grants,
+                networkOrigins: saved.networkOrigins || []
+            },
             card: null,
             statusElement: null,
             workspaceFrameContainer: null,
+            permissionContainer: null,
             permissionInputs: [],
             enableButton: null,
+            retryButton: null,
             revokeButton: null,
             navigationButton: null,
             navigationStatusElement: null,
@@ -1404,18 +1526,69 @@
         });
 
         record.enableButton.textContent = saved.enabled ? "Disable" : "Enable";
-        const missingGrant = record.manifest.permissions.some((permission) =>
-            !record.permissionInputs.some((input) =>
-                input.value === permission && input.checked
-            )
-        );
         record.enableButton.disabled = isLoading || isImporting || isRemovingPlugin ||
-            (!saved.enabled && missingGrant);
+            record.removing;
         record.revokeButton.hidden = saved.grants.length === 0;
         record.revokeButton.disabled = isLoading || isImporting || isRemovingPlugin;
+        if (record.retryButton) {
+            record.retryButton.hidden = !saved.enabled || instances.has(record.id) || Boolean(record.error);
+            record.retryButton.disabled = isLoading || isImporting || isRemovingPlugin;
+        }
         updateRemoveControl(record);
         updateNavigationEntry(record);
         renderChatBarButtons();
+    }
+
+    function renderPermissionControls(record) {
+        const permissions = record.permissionContainer;
+        if (!permissions) return;
+
+        permissions.replaceChildren();
+        record.permissionInputs = [];
+        const saved = getPluginPreferences(record.id);
+        const visiblePermissions = Array.from(new Set([
+            ...record.manifest.permissions,
+            ...saved.grants
+        ]));
+        if (visiblePermissions.length === 0) {
+            const none = document.createElement("p");
+            none.className = "plugin-permission-empty";
+            none.textContent = "This plugin has not requested any permissions.";
+            permissions.appendChild(none);
+            return;
+        }
+
+        visiblePermissions.forEach((permission) => {
+            const label = document.createElement("label");
+            label.className = "plugin-permission";
+
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.value = permission;
+            checkbox.checked = saved.grants.includes(permission);
+            checkbox.setAttribute(
+                "aria-label",
+                permission === "network"
+                    ? `Allow network access to approved HTTPS origins`
+                    : `Allow ${permission}`
+            );
+            checkbox.addEventListener("change", () => updateRecordControls(record));
+
+            const descriptionText = document.createElement("span");
+            const approvedOrigins = Array.from(new Set([
+                ...(record.manifest.networkOrigins || []),
+                ...(saved.networkOrigins || [])
+            ]));
+            descriptionText.textContent = permission === "network"
+                ? `${permission}: ${SUPPORTED_PERMISSIONS[permission]} ${approvedOrigins.length > 0
+                    ? `Approved origins: ${approvedOrigins.join(", ")}`
+                    : "No origins approved yet; this plugin will ask before connecting."}`
+                : `${permission}: ${SUPPORTED_PERMISSIONS[permission]}`;
+
+            label.append(checkbox, descriptionText);
+            permissions.appendChild(label);
+            record.permissionInputs.push(checkbox);
+        });
     }
 
     function renderPluginRecord(record) {
@@ -1453,45 +1626,14 @@
 
         const permissionHeading = document.createElement("p");
         permissionHeading.className = "plugin-permissions-heading";
-        permissionHeading.textContent = "Requested permissions";
+        permissionHeading.textContent = "Permissions";
         card.appendChild(permissionHeading);
 
         const permissions = document.createElement("div");
         permissions.className = "plugin-permissions";
+        record.permissionContainer = permissions;
         record.permissionInputs = [];
-
-        if (record.manifest.permissions.length === 0) {
-            const none = document.createElement("p");
-            none.className = "plugin-permission-empty";
-            none.textContent = "No host permissions requested.";
-            permissions.appendChild(none);
-        }
-
-        record.manifest.permissions.forEach((permission) => {
-            const label = document.createElement("label");
-            label.className = "plugin-permission";
-
-            const checkbox = document.createElement("input");
-            checkbox.type = "checkbox";
-            checkbox.value = permission;
-            checkbox.checked = getPluginPreferences(record.id).grants.includes(permission);
-            checkbox.setAttribute(
-                "aria-label",
-                permission === "network"
-                    ? `Allow network access to ${record.manifest.networkOrigins.join(", ")}`
-                    : `Allow ${permission}`
-            );
-            checkbox.addEventListener("change", () => updateRecordControls(record));
-
-            const descriptionText = document.createElement("span");
-            descriptionText.textContent = permission === "network"
-                ? `${permission}: ${SUPPORTED_PERMISSIONS[permission]} Allowed origins: ${record.manifest.networkOrigins.join(", ")}`
-                : `${permission}: ${SUPPORTED_PERMISSIONS[permission]}`;
-
-            label.append(checkbox, descriptionText);
-            permissions.appendChild(label);
-            record.permissionInputs.push(checkbox);
-        });
+        renderPermissionControls(record);
         card.appendChild(permissions);
 
         record.statusElement = document.createElement("p");
@@ -1510,6 +1652,14 @@
         record.enableButton.className = "plugin-action-btn";
         record.enableButton.addEventListener("click", () => togglePlugin(record));
         actions.appendChild(record.enableButton);
+
+        record.retryButton = document.createElement("button");
+        record.retryButton.type = "button";
+        record.retryButton.className = "plugin-action-btn";
+        record.retryButton.textContent = "Retry";
+        record.retryButton.setAttribute("aria-label", `Retry ${record.manifest.name}`);
+        record.retryButton.addEventListener("click", () => startPlugin(record));
+        actions.appendChild(record.retryButton);
 
         record.revokeButton = document.createElement("button");
         record.revokeButton.type = "button";
@@ -1762,13 +1912,13 @@
         const grants = record.permissionInputs
             .filter((input) => input.checked)
             .map((input) => input.value);
-        const missing = record.manifest.permissions.filter((permission) => !grants.includes(permission));
-        if (missing.length > 0) {
-            setRecordStatus(record, "Grant each requested permission before enabling.", true);
-            return;
-        }
 
-        preferences.plugins[record.id] = { ...previous, enabled: true, grants };
+        preferences.plugins[record.id] = {
+            ...previous,
+            enabled: true,
+            grants,
+            networkOrigins: previous.networkOrigins || []
+        };
         if (!savePreferences()) {
             preferences.plugins[record.id] = previous;
             updateRecordControls(record);
@@ -1784,7 +1934,8 @@
         preferences.plugins[record.id] = {
             ...previous,
             enabled: false,
-            grants: []
+            grants: [],
+            networkOrigins: []
         };
         if (!savePreferences()) {
             preferences.plugins[record.id] = previous;
@@ -1855,6 +2006,65 @@
         })).catch((callbackError) => console.error("Could not display the plugin reply.", callbackError));
     }
 
+    function validateChatBarConversationContext(context) {
+        if (!isRecord(context) || context.version !== 1 ||
+            !Array.isArray(context.messages) || context.messages.length > MAX_CHATBAR_CONTEXT_MESSAGES ||
+            !Array.isArray(context.attachments) ||
+            !Number.isInteger(context.omittedMessages) || context.omittedMessages < 0 ||
+            !Number.isInteger(context.omittedAttachments) || context.omittedAttachments < 0) {
+            throw new Error("The active conversation context is invalid. Try sending the request again.");
+        }
+
+        let textLength = 0;
+        let attachmentCount = 0;
+        let attachmentBytes = 0;
+        const validateAttachment = (attachment) => {
+            if (!isRecord(attachment) || !(attachment.blob instanceof Blob) ||
+                typeof attachment.name !== "string" || attachment.name.length > 512 ||
+                typeof attachment.mimeType !== "string" || attachment.mimeType.length > 128 ||
+                attachment.size !== attachment.blob.size ||
+                attachment.size > MAX_CHATBAR_CONTEXT_ATTACHMENT_SIZE) {
+                throw new Error("A conversation attachment is invalid or too large to share with this plugin.");
+            }
+            attachmentCount += 1;
+            attachmentBytes += attachment.size;
+            if (attachmentCount > MAX_CHATBAR_CONTEXT_ATTACHMENTS ||
+                attachmentBytes > MAX_CHATBAR_CONTEXT_ATTACHMENT_BYTES) {
+                throw new Error("The conversation contains more attachments than this plugin can receive.");
+            }
+            return {
+                name: attachment.name,
+                mimeType: attachment.mimeType,
+                size: attachment.size,
+                blob: attachment.blob
+            };
+        };
+        const messages = context.messages.map((message) => {
+            if (!isRecord(message) || !["user", "assistant"].includes(message.role) ||
+                typeof message.text !== "string" || !Array.isArray(message.attachments)) {
+                throw new Error("The active conversation contains an invalid message.");
+            }
+            textLength += message.text.length;
+            if (textLength > MAX_CHATBAR_CONTEXT_TEXT_LENGTH) {
+                throw new Error("The active conversation context is larger than this plugin can receive.");
+            }
+            return {
+                role: message.role,
+                text: message.text,
+                attachments: message.attachments.map(validateAttachment)
+            };
+        });
+        const attachments = context.attachments.map(validateAttachment);
+
+        return {
+            version: 1,
+            messages,
+            attachments,
+            omittedMessages: context.omittedMessages,
+            omittedAttachments: context.omittedAttachments
+        };
+    }
+
     function submitChatBarMessage(input, context) {
         const pluginId = context && context.pluginId ? context.pluginId : activeChatBarPluginId;
         if (!pluginId) return false;
@@ -1864,7 +2074,7 @@
             setComposerStatus(`Enable ${record ? record.manifest.name : "this plugin"} in Manage plugins before using it.`, true);
             return true;
         }
-        if (typeof input !== "string" || !input.trim()) {
+        if (typeof input !== "string") {
             setComposerStatus("Enter an idea before sending it to the plugin.", true);
             return true;
         }
@@ -1873,6 +2083,24 @@
                 `Keep the idea under ${MAX_CHATBAR_INPUT_LENGTH.toLocaleString()} characters.`,
                 true
             );
+            return true;
+        }
+
+        let conversationContext = null;
+        const preferences = getPluginPreferences(pluginId);
+        const contextAllowed = preferences.grants.includes("conversation-context");
+        if (contextAllowed) {
+            try {
+                conversationContext = validateChatBarConversationContext(context && context.conversationContext);
+            } catch (error) {
+                setComposerStatus(error.message, true);
+                return true;
+            }
+        }
+        if (!input.trim() && !(conversationContext &&
+            (conversationContext.attachments.length > 0 ||
+                conversationContext.messages.some((message) => message.attachments.length > 0)))) {
+            setComposerStatus("Enter a message or attach a file before sending it to the plugin.", true);
             return true;
         }
 
@@ -1931,7 +2159,8 @@
         if (!sendToPlugin(instance, "host:chatbar:submit", {
             requestId,
             input: input.trim(),
-            pluginReferences
+            pluginReferences,
+            ...(conversationContext ? { conversationContext } : {})
         })) {
             window.clearTimeout(instance.chatBarTimeout);
             instance.chatBarTimeout = 0;
@@ -2102,14 +2331,6 @@
     function failPlugin(instance, message) {
         const record = instance.record;
         stopPlugin(record.id);
-
-        const saved = getPluginPreferences(record.id);
-        preferences.plugins[record.id] = {
-            ...saved,
-            enabled: false,
-            grants: saved.grants.slice()
-        };
-        savePreferences();
         updateRecordControls(record);
         setRecordStatus(record, message, true);
     }
@@ -2125,17 +2346,16 @@
         }
 
         const saved = getPluginPreferences(record.id);
-        const missing = record.manifest.permissions.filter((permission) =>
-            !saved.grants.includes(permission)
-        );
-        if (!saved.enabled || missing.length > 0) {
-            setRecordStatus(record, "Disabled until all requested permissions are granted.", true);
+        if (!saved.enabled) {
+            setRecordStatus(record, "Disabled. Enable it in Manage plugins to try again.", true);
             return;
         }
 
-        const grantedNetworkOrigins = record.manifest.permissions.includes("network") &&
-            saved.grants.includes("network")
-            ? record.manifest.networkOrigins
+        const grantedNetworkOrigins = saved.grants.includes("network")
+            ? Array.from(new Set([
+                ...(record.manifest.networkOrigins || []),
+                ...(saved.networkOrigins || [])
+            ])).slice(0, MAX_NETWORK_ORIGINS)
             : [];
 
         let token;
@@ -2165,9 +2385,12 @@
             pendingChatBarInput: "",
             pendingChatBarContext: null,
             chatBarTimeout: 0,
-            googleRequestControllers: new Set()
+            googleRequestControllers: new Set(),
+            permissionPromptCooldowns: new Map(),
+            lastNetworkPermissionPromptAt: 0
         };
         instances.set(record.id, instance);
+        updateRecordControls(record);
 
         frame.addEventListener("load", () => {
             if (!instance.sourceAssigned) {
@@ -2249,17 +2472,219 @@
         return true;
     }
 
-    function respondToPlugin(instance, requestId, result, errorMessage) {
+    function respondToPlugin(instance, requestId, result, errorMessage, details) {
         sendToPlugin(instance, "host:response", {
             requestId,
             ok: !errorMessage,
-            ...(errorMessage ? { error: errorMessage } : { result })
+            ...(errorMessage ? { error: errorMessage } : { result }),
+            ...(isRecord(details) ? details : {})
         });
+    }
+
+    function saveGrantedPluginPermissions(instance, requestedPermissions, requestedOrigins) {
+        const record = instance.record;
+        const current = getPluginPreferences(record.id);
+        const origins = Array.from(new Set([
+            ...(record.manifest.networkOrigins || []),
+            ...(current.networkOrigins || []),
+            ...requestedOrigins
+        ]));
+        if (origins.length > MAX_NETWORK_ORIGINS) {
+            return {
+                granted: false,
+                errorCode: "permission_limit",
+                error: `A plugin can use at most ${MAX_NETWORK_ORIGINS} approved HTTPS origins. Remove an origin from the manifest or revoke network grants in Manage plugins before requesting another.`
+            };
+        }
+
+        const permissionsToGrant = requestedPermissions.filter((permission) =>
+            !current.grants.includes(permission)
+        );
+        const originsToGrant = requestedOrigins.filter((origin) =>
+            !(record.manifest.networkOrigins || []).includes(origin) &&
+            !(current.networkOrigins || []).includes(origin)
+        );
+        const networkGrantAdded = requestedPermissions.includes("network") &&
+            !current.grants.includes("network");
+        if (permissionsToGrant.length === 0 && originsToGrant.length === 0) {
+            return { granted: true, changed: false, restartRequired: false };
+        }
+
+        const promptKey = [
+            permissionsToGrant.slice().sort().join(","),
+            originsToGrant.slice().sort().join(",")
+        ].join("|");
+        const retryAfter = instance.permissionPromptCooldowns.get(promptKey) || 0;
+        if (retryAfter > Date.now()) {
+            return {
+                granted: false,
+                errorCode: "permission_prompt_cooldown",
+                error: "You already declined this permission request. Wait a few seconds or change permissions in Manage plugins before asking again."
+            };
+        }
+
+        const explanation = [
+            `${record.manifest.name} is asking to continue with these permissions:`,
+            ...permissionsToGrant.map((permission) =>
+                `- ${permission}: ${SUPPORTED_PERMISSIONS[permission]}`
+            ),
+            ...(requestedPermissions.includes("network") &&
+                (networkGrantAdded || originsToGrant.length > 0)
+                ? [
+                    "Exact HTTPS sites this plugin may contact:",
+                    ...Array.from(new Set([
+                        ...(record.manifest.networkOrigins || []),
+                        ...(current.networkOrigins || []),
+                        ...requestedOrigins
+                    ])).map((origin) => `- ${origin}`)
+                ]
+                : []),
+            "",
+            "If you allow this, the choice is saved for this plugin. You can revoke it later in Manage plugins. Only allow access you trust."
+        ].join("\n");
+        let accepted = false;
+        try {
+            accepted = window.confirm(explanation);
+        } catch (error) {
+            return {
+                granted: false,
+                errorCode: "permission_prompt_failed",
+                error: `The permission prompt could not be shown: ${error.message}`
+            };
+        }
+        if (!accepted) {
+            instance.permissionPromptCooldowns.set(promptKey, Date.now() + 5000);
+            return {
+                granted: false,
+                errorCode: "permission_denied",
+                error: "Permission was not granted. You can approve it later in Manage plugins."
+            };
+        }
+        instance.permissionPromptCooldowns.delete(promptKey);
+
+        const previous = preferences.plugins[record.id];
+        preferences.plugins[record.id] = {
+            ...current,
+            enabled: true,
+            grants: Array.from(new Set([...current.grants, ...requestedPermissions])),
+            networkOrigins: Array.from(new Set([...(current.networkOrigins || []), ...originsToGrant]))
+        };
+        if (!savePreferences()) {
+            if (previous) preferences.plugins[record.id] = previous;
+            else delete preferences.plugins[record.id];
+            return {
+                granted: false,
+                errorCode: "permission_save_failed",
+                error: "Permission could not be saved. Check browser storage, then try again."
+            };
+        }
+
+        renderPermissionControls(record);
+        updateRecordControls(record);
+        const restartRequired = originsToGrant.length > 0 || networkGrantAdded;
+        const nextRequestRequired = requestedPermissions.includes("conversation-context");
+        setRecordStatus(record, restartRequired
+            ? "Permission saved. Restarting so the plugin can use the approved network sites..."
+            : nextRequestRequired
+                ? "Permission saved. Send your request again to share active-chat context."
+                : "Permission saved. The plugin can continue.", false);
+
+        return {
+            granted: true,
+            changed: true,
+            restartRequired,
+            nextRequestRequired,
+            originsToGrant
+        };
+    }
+
+    function restartPluginForNetworkPermission(instance) {
+        const record = instance.record;
+        window.setTimeout(() => {
+            if (instances.get(record.id) !== instance) return;
+            if (!getPluginPreferences(record.id).enabled) return;
+            stopPlugin(record.id);
+            updateRecordControls(record);
+            startPlugin(record);
+        }, 500);
+    }
+
+    function parsePermissionRequest(params) {
+        if (!isRecord(params) ||
+            Object.keys(params).some((key) => key !== "permissions" && key !== "networkOrigins") ||
+            !Array.isArray(params.permissions) || params.permissions.length === 0 ||
+            params.permissions.length > Object.keys(SUPPORTED_PERMISSIONS).length ||
+            params.permissions.some((permission) =>
+                typeof permission !== "string" ||
+                !Object.prototype.hasOwnProperty.call(SUPPORTED_PERMISSIONS, permission)
+            ) ||
+            new Set(params.permissions).size !== params.permissions.length) {
+            throw new Error(
+                `Request one or more supported permissions: ${Object.keys(SUPPORTED_PERMISSIONS).join(", ")}.`
+            );
+        }
+
+        const networkOrigins = params.networkOrigins === undefined ? [] : params.networkOrigins;
+        if (!Array.isArray(networkOrigins) ||
+            networkOrigins.length > MAX_NETWORK_ORIGINS ||
+            new Set(networkOrigins).size !== networkOrigins.length ||
+            networkOrigins.some((origin) => !isAllowedNetworkOrigin(origin))) {
+            throw new Error(
+                `Network access needs up to ${MAX_NETWORK_ORIGINS} unique, exact HTTPS origins with no paths or wildcards.`
+            );
+        }
+        if (networkOrigins.length > 0 && !params.permissions.includes("network")) {
+            throw new Error('Include "network" in permissions when requesting networkOrigins.');
+        }
+
+        return {
+            permissions: params.permissions,
+            networkOrigins
+        };
+    }
+
+    function requestPluginPermissions(instance, requestId, rawParams) {
+        let request;
+        try {
+            request = parsePermissionRequest(rawParams);
+        } catch (error) {
+            respondToPlugin(instance, requestId, null, error.message, {
+                errorCode: "invalid_permission_request"
+            });
+            return;
+        }
+
+        const result = saveGrantedPluginPermissions(
+            instance,
+            request.permissions,
+            request.networkOrigins
+        );
+        if (!result.granted) {
+            respondToPlugin(instance, requestId, null, result.error, {
+                errorCode: result.errorCode,
+                recovery: {
+                    method: "permissions.request",
+                    note: "The user can review or revoke saved grants in Manage plugins."
+                }
+            });
+            return;
+        }
+
+        respondToPlugin(instance, requestId, {
+            granted: true,
+            restartRequired: result.restartRequired,
+            nextRequestRequired: result.nextRequestRequired,
+            ...(result.originsToGrant ? { networkOrigins: result.originsToGrant } : {})
+        }, "");
+        if (result.restartRequired) {
+            restartPluginForNetworkPermission(instance);
+        }
     }
 
     function validateGoogleAiStudioParams(params) {
         const allowedKeys = new Set([
-            "apiKey", "model", "prompt", "systemInstruction", "temperature", "maxOutputTokens"
+            "apiKey", "model", "prompt", "systemInstruction", "temperature", "maxOutputTokens",
+            "attachments"
         ]);
         if (!isRecord(params) || Object.keys(params).some((key) => !allowedKeys.has(key))) {
             throw new Error("Google AI Studio request has an invalid shape.");
@@ -2305,36 +2730,102 @@
             throw new Error("Maximum output tokens must be an integer from 1 to 8192.");
         }
 
-        return { apiKey, model, prompt, systemInstruction, temperature, maxOutputTokens };
+        const rawAttachments = params.attachments === undefined ? [] : params.attachments;
+        if (!Array.isArray(rawAttachments) || rawAttachments.length > MAX_GOOGLE_INLINE_ATTACHMENT_COUNT) {
+            throw new Error(`Include no more than ${MAX_GOOGLE_INLINE_ATTACHMENT_COUNT} supported attachments.`);
+        }
+        let attachmentBytes = 0;
+        const attachments = rawAttachments.map((attachment) => {
+            if (!isRecord(attachment) || Object.keys(attachment).some((key) => key !== "mimeType" && key !== "data") ||
+                typeof attachment.mimeType !== "string" ||
+                !GOOGLE_INLINE_ATTACHMENT_TYPES.has(attachment.mimeType) ||
+                typeof attachment.data !== "string" ||
+                attachment.data.length > Math.ceil(MAX_GOOGLE_INLINE_ATTACHMENT_SIZE / 3) * 4 ||
+                attachment.data.length % 4 !== 0 ||
+                !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(attachment.data)) {
+                throw new Error("A Google attachment must be a supported image or PDF encoded as base64.");
+            }
+            const padding = attachment.data.endsWith("==") ? 2 : attachment.data.endsWith("=") ? 1 : 0;
+            const size = attachment.data.length / 4 * 3 - padding;
+            if (size < 1 || size > MAX_GOOGLE_INLINE_ATTACHMENT_SIZE) {
+                throw new Error("Each Google attachment must be at most 5 MiB.");
+            }
+            attachmentBytes += size;
+            if (attachmentBytes > MAX_GOOGLE_INLINE_ATTACHMENT_BYTES) {
+                throw new Error("Google attachments must total no more than 12 MiB.");
+            }
+            return { mimeType: attachment.mimeType, data: attachment.data };
+        });
+
+        return { apiKey, model, prompt, systemInstruction, temperature, maxOutputTokens, attachments };
     }
 
     async function requestGoogleAiStudioContent(instance, requestId, rawParams) {
-        const preferencesForPlugin = getPluginPreferences(instance.record.id);
-        if (!preferencesForPlugin.enabled ||
-            !preferencesForPlugin.grants.includes("google-ai-studio") ||
-            !instance.record.manifest.permissions.includes("google-ai-studio")) {
-            respondToPlugin(instance, requestId, null, "The Google AI Studio permission is not granted.");
-            return;
-        }
-        if (instance.googleRequestControllers.size > 0) {
-            respondToPlugin(instance, requestId, null, "This plugin already has a Google AI Studio request in progress.");
-            return;
-        }
-        if (typeof AbortController !== "function") {
-            respondToPlugin(instance, requestId, null, "This browser does not support timed Google AI Studio requests.");
-            return;
-        }
-
         let params;
         try {
             params = validateGoogleAiStudioParams(rawParams);
         } catch (error) {
-            respondToPlugin(instance, requestId, null, error.message);
+            respondToPlugin(instance, requestId, null, error.message, {
+                errorCode: "invalid_request"
+            });
+            return;
+        }
+
+        const preferencesForPlugin = getPluginPreferences(instance.record.id);
+        if (!preferencesForPlugin.enabled) {
+            respondToPlugin(
+                instance,
+                requestId,
+                null,
+                "Enable this plugin in Manage plugins before using Google AI Studio.",
+                { errorCode: "plugin_disabled" }
+            );
+            return;
+        }
+        if (!preferencesForPlugin.grants.includes("google-ai-studio")) {
+            const permission = saveGrantedPluginPermissions(instance, ["google-ai-studio"], []);
+            if (!permission.granted) {
+                respondToPlugin(instance, requestId, null, permission.error, {
+                    errorCode: permission.errorCode,
+                    recovery: {
+                        method: "permissions.request",
+                        params: { permissions: ["google-ai-studio"] }
+                    }
+                });
+                return;
+            }
+        }
+        if (instance.googleRequestControllers.size > 0) {
+            respondToPlugin(
+                instance,
+                requestId,
+                null,
+                "This plugin already has a Google AI Studio request in progress. Wait for it to finish.",
+                { errorCode: "request_in_progress" }
+            );
+            return;
+        }
+        if (typeof AbortController !== "function") {
+            respondToPlugin(
+                instance,
+                requestId,
+                null,
+                "This browser does not support timed Google AI Studio requests.",
+                { errorCode: "unsupported_browser_feature" }
+            );
             return;
         }
 
         const requestBody = {
-            contents: [{ role: "user", parts: [{ text: params.prompt }] }],
+            contents: [{
+                role: "user",
+                parts: [
+                    { text: params.prompt },
+                    ...params.attachments.map((attachment) => ({
+                        inlineData: { mimeType: attachment.mimeType, data: attachment.data }
+                    }))
+                ]
+            }],
             ...(params.systemInstruction
                 ? { systemInstruction: { parts: [{ text: params.systemInstruction }] } }
                 : {}),
@@ -2417,11 +2908,48 @@
                 const message = controller.signal.aborted
                     ? "Google AI Studio request timed out. Try again."
                     : error.message || "Google AI Studio request failed.";
-                respondToPlugin(instance, requestId, null, message.slice(0, 600));
+                respondToPlugin(instance, requestId, null, message.slice(0, 600), {
+                    errorCode: controller.signal.aborted ? "provider_timeout" : "provider_request_failed"
+                });
             }
         } finally {
             window.clearTimeout(timeout);
             instance.googleRequestControllers.delete(controller);
+        }
+    }
+
+    function handleBlockedNetworkRequest(instance, data) {
+        if (data.apiVersion !== API_VERSION || !isAllowedNetworkOrigin(data.origin)) {
+            return;
+        }
+
+        const record = instance.record;
+        const saved = getPluginPreferences(record.id);
+        const approvedOrigins = Array.from(new Set([
+            ...(record.manifest.networkOrigins || []),
+            ...(saved.networkOrigins || [])
+        ]));
+        if (saved.grants.includes("network") && approvedOrigins.includes(data.origin)) {
+            const message = `The browser still blocked ${data.origin}, even though it is approved. Check the plugin's own content policy or another browser policy.`;
+            setRecordStatus(record, message, false);
+            if (activeChatBarPluginId === record.id) setComposerStatus(message, true);
+            return;
+        }
+
+        if (Date.now() - instance.lastNetworkPermissionPromptAt < 1000) {
+            return;
+        }
+        instance.lastNetworkPermissionPromptAt = Date.now();
+
+        const permission = saveGrantedPluginPermissions(instance, ["network"], [data.origin]);
+        if (!permission.granted) {
+            const message = `Connection to ${data.origin} is blocked. ${permission.error}`;
+            setRecordStatus(record, message, false);
+            if (activeChatBarPluginId === record.id) setComposerStatus(message, true);
+            return;
+        }
+        if (permission.restartRequired) {
+            restartPluginForNetworkPermission(instance);
         }
     }
 
@@ -2437,6 +2965,10 @@
             respondToPlugin(instance, data.requestId, null, "The plugin API version is not supported.");
             return;
         }
+        if (data.method === "permissions.request") {
+            requestPluginPermissions(instance, data.requestId, data.params);
+            return;
+        }
         if (data.method === "googleAiStudio.generateContent") {
             requestGoogleAiStudioContent(instance, data.requestId, data.params)
                 .catch((error) => respondToPlugin(
@@ -2448,27 +2980,63 @@
             return;
         }
         if (data.method !== "notify") {
-            respondToPlugin(instance, data.requestId, null, "This host API method is not supported.");
+            respondToPlugin(
+                instance,
+                data.requestId,
+                null,
+                `The host does not support "${String(data.method).slice(0, 80)}". Supported methods: permissions.request, notify, googleAiStudio.generateContent.`,
+                {
+                    errorCode: "unsupported_capability",
+                    supportedMethods: [
+                        "permissions.request",
+                        "notify",
+                        "googleAiStudio.generateContent"
+                    ]
+                }
+            );
             return;
         }
 
         const saved = getPluginPreferences(instance.record.id);
-        if (!saved.enabled || !saved.grants.includes("notifications") ||
-            !instance.record.manifest.permissions.includes("notifications")) {
-            respondToPlugin(instance, data.requestId, null, "The notifications permission is not granted.");
+        if (!saved.enabled) {
+            respondToPlugin(
+                instance,
+                data.requestId,
+                null,
+                "Enable this plugin in Manage plugins before using notifications.",
+                { errorCode: "plugin_disabled" }
+            );
             return;
         }
 
         const params = isRecord(data.params) ? data.params : {};
         if (typeof params.message !== "string" || params.message.trim().length === 0 ||
             params.message.length > 240) {
-            respondToPlugin(instance, data.requestId, null, "Notification text must be 1-240 characters.");
+            respondToPlugin(instance, data.requestId, null, "Notification text must be 1-240 characters.", {
+                errorCode: "invalid_request"
+            });
             return;
+        }
+
+        if (!saved.grants.includes("notifications")) {
+            const permission = saveGrantedPluginPermissions(instance, ["notifications"], []);
+            if (!permission.granted) {
+                respondToPlugin(instance, data.requestId, null, permission.error, {
+                    errorCode: permission.errorCode,
+                    recovery: {
+                        method: "permissions.request",
+                        params: { permissions: ["notifications"] }
+                    }
+                });
+                return;
+            }
         }
 
         const shown = showNotification(instance.record, params.message.trim());
         if (!shown) {
-            respondToPlugin(instance, data.requestId, null, "The host notification area is unavailable.");
+            respondToPlugin(instance, data.requestId, null, "The host notification area is unavailable.", {
+                errorCode: "host_unavailable"
+            });
             return;
         }
         respondToPlugin(instance, data.requestId, { shown: true }, "");
@@ -2522,6 +3090,11 @@
             if (instance.ready) {
                 handleChatBarResult(instance, data);
             }
+            return;
+        }
+
+        if (data.type === "plugin:network:blocked") {
+            handleBlockedNetworkRequest(instance, data);
             return;
         }
 
