@@ -101,6 +101,7 @@
     </aside>
 
     <input id="pluginFolderInput" type="file" webkitdirectory directory multiple hidden aria-label="Choose a plugin folder" />
+    <input id="pluginRegistryInput" type="file" accept=".json,application/json" hidden aria-label="Choose registry.json" />
 
     <!-- Main Chat Stage -->
     <main class="chat-stage">
@@ -128,10 +129,12 @@
         <header class="plugin-workspace-header">
           <div class="plugin-workspace-heading">
             <h1 id="pluginManagerWorkspaceTitle" tabindex="-1">Manage plugins</h1>
-            <p>Review permissions, control enabled plugins, and manage imported packages.</p>
+            <p>Manage plugin availability, permissions, and installed packages.</p>
           </div>
           <div class="plugin-workspace-actions">
             <button class="plugin-workspace-btn" id="pluginManagerImportBtn" type="button">Import folder</button>
+            <button class="plugin-workspace-btn" id="pluginManagerRegistryUploadBtn" type="button">Upload registry.json</button>
+            <button class="plugin-workspace-btn" id="pluginManagerRestoreBundledBtn" type="button" hidden>Restore removed plugins</button>
             <button class="plugin-workspace-btn" id="pluginManagerReloadBtn" type="button">Reload</button>
             <button class="plugin-workspace-btn is-primary" id="pluginManagerBackBtn" type="button">Back to chat</button>
           </div>
@@ -141,7 +144,7 @@
             <div class="plugin-manager-header">
               <div>
                 <h3 id="pluginManagerTitle">Installed plugins</h3>
-                <p class="plugin-manager-description">Enable or disable plugins and review requested permissions. Imported plugins can be removed; bundled plugins stay with the app.</p>
+                <p class="plugin-manager-description">Upload registry.json to register plugin folders already in the app. Bundled and imported plugins remain included.</p>
               </div>
             </div>
             <p class="plugin-manager-status" id="pluginManagerStatus" role="status" aria-live="polite">Loading plugin registry...</p>

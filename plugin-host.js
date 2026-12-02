@@ -12,6 +12,7 @@
     const IMPORT_DATABASE_VERSION = 2;
     const MAX_IMPORTED_PLUGINS = 50;
     const MAX_REGISTERED_PLUGINS = 100;
+    const MAX_REGISTRY_FILE_SIZE = 64 * 1024;
     const MAX_IMPORTED_FILES = 500;
     const MAX_IMPORTED_FILE_SIZE = 10 * 1024 * 1024;
     const MAX_IMPORTED_PACKAGE_SIZE = 25 * 1024 * 1024;
@@ -41,8 +42,11 @@
     let statusElement = null;
     let reloadButton = null;
     let importButton = null;
+    let registryUploadButton = null;
+    let restoreBundledButton = null;
     let importShortcutButton = null;
     let importInput = null;
+    let registryInput = null;
     let notificationRegion = null;
     let navigationElement = null;
     let workspaceTitleElement = null;
@@ -62,7 +66,12 @@
     let onChatBarPluginsChanged = null;
     let onChatBarResult = null;
     let onSystemNotification = null;
-    let preferences = { version: 1, plugins: {} };
+    let preferences = {
+        version: 1,
+        plugins: {},
+        removedBundledPlugins: [],
+        additionalRegistryPlugins: []
+    };
     let preferencesWarning = "";
     let records = [];
     let isInitialized = false;
@@ -499,7 +508,12 @@
         }
 
         if (!raw) {
-            return { version: 1, plugins: {} };
+            return {
+                version: 1,
+                plugins: {},
+                removedBundledPlugins: [],
+                additionalRegistryPlugins: []
+            };
         }
 
         let parsed;
@@ -513,7 +527,28 @@
             throw new Error("Saved plugin settings use an unsupported format. Plugins are starting disabled.");
         }
 
-        const normalized = { version: 1, plugins: {} };
+        const removedBundledPlugins = parsed.removedBundledPlugins === undefined
+            ? []
+            : parsed.removedBundledPlugins;
+        if (!Array.isArray(removedBundledPlugins) ||
+            removedBundledPlugins.some((id) => typeof id !== "string" || !PLUGIN_ID_PATTERN.test(id))) {
+            throw new Error("Saved removed-plugin settings are malformed. Bundled plugins are starting normally.");
+        }
+
+        const additionalRegistryPlugins = parsed.additionalRegistryPlugins === undefined
+            ? []
+            : parsed.additionalRegistryPlugins;
+        if (!Array.isArray(additionalRegistryPlugins) ||
+            additionalRegistryPlugins.some((id) => typeof id !== "string" || !PLUGIN_ID_PATTERN.test(id))) {
+            throw new Error("Saved additional registry settings are malformed. Upload a valid registry.json to restore them.");
+        }
+
+        const normalized = {
+            version: 1,
+            plugins: {},
+            removedBundledPlugins: Array.from(new Set(removedBundledPlugins)),
+            additionalRegistryPlugins: Array.from(new Set(additionalRegistryPlugins))
+        };
         for (const [id, settings] of Object.entries(parsed.plugins)) {
             if (!PLUGIN_ID_PATTERN.test(id) || !isRecord(settings) ||
                 typeof settings.enabled !== "boolean" || !Array.isArray(settings.grants) ||
@@ -550,6 +585,20 @@
         };
     }
 
+    function updateRestoreControl() {
+        if (!restoreBundledButton) {
+            return;
+        }
+        restoreBundledButton.hidden = preferences.removedBundledPlugins.length === 0;
+        restoreBundledButton.disabled = isLoading || isImporting || isRemovingPlugin;
+    }
+
+    function updateRegistryUploadControl() {
+        if (registryUploadButton) {
+            registryUploadButton.disabled = isLoading || isImporting || isRemovingPlugin;
+        }
+    }
+
     function validateRegistry(registry) {
         if (!isRecord(registry) || registry.schemaVersion !== 1 ||
             !Array.isArray(registry.plugins) || registry.plugins.length > MAX_REGISTERED_PLUGINS) {
@@ -580,6 +629,16 @@
         const registry = await response.json();
         validateRegistry(registry);
         return registry;
+    }
+
+    function getConfiguredPluginRegistry(registry) {
+        const plugins = Array.from(new Set([
+            ...registry.plugins,
+            ...preferences.additionalRegistryPlugins
+        ])).filter((id) => !preferences.removedBundledPlugins.includes(id));
+        const configuredRegistry = { schemaVersion: registry.schemaVersion, plugins };
+        validateRegistry(configuredRegistry);
+        return configuredRegistry;
     }
 
     function buildBrowserPluginRegistry(bundledRegistry, importedPackages, additionalId) {
@@ -1274,6 +1333,8 @@
     }
 
     function updateRecordControls(record) {
+        updateRestoreControl();
+        updateRegistryUploadControl();
         if (!record.enableButton || !record.revokeButton) {
             updateRemoveControl(record);
             updateNavigationEntry(record);
@@ -1322,12 +1383,10 @@
             record.statusElement.setAttribute("role", "status");
             record.statusElement.textContent = record.error;
             card.appendChild(record.statusElement);
-            if (record.imported) {
-                const actions = document.createElement("div");
-                actions.className = "plugin-card-actions";
-                appendRemoveAction(record, actions);
-                card.appendChild(actions);
-            }
+            const actions = document.createElement("div");
+            actions.className = "plugin-card-actions";
+            appendRemoveAction(record, actions);
+            card.appendChild(actions);
             return card;
         }
 
@@ -1403,10 +1462,6 @@
     }
 
     function appendRemoveAction(record, actions) {
-        if (!record.imported) {
-            return;
-        }
-
         record.removeButton = document.createElement("button");
         record.removeButton.type = "button";
         record.removeButton.className = "plugin-action-btn plugin-remove-btn";
@@ -1415,7 +1470,13 @@
             "aria-label",
             `Remove ${record.manifest ? record.manifest.name : record.id}`
         );
-        record.removeButton.addEventListener("click", () => removeImportedPlugin(record));
+        record.removeButton.addEventListener("click", () => {
+            if (record.imported) {
+                removeImportedPlugin(record);
+            } else {
+                removeBundledPlugin(record);
+            }
+        });
         actions.appendChild(record.removeButton);
         updateRemoveControl(record);
     }
@@ -1519,6 +1580,100 @@
                     ? `Removed ${name}, but the plugin list could not be refreshed: ${reloadMessage}`
                     : `Removed ${name}. Its imported files and registry entry were deleted.`,
             !preferencesCleaned || reloadFailed
+        );
+    }
+
+    async function removeBundledPlugin(record) {
+        if (record.imported || isLoading || isImporting || isRemovingPlugin || record.removing) {
+            return;
+        }
+
+        const name = record.manifest ? record.manifest.name : record.id;
+        const confirmed = window.confirm(
+            `Remove ${name} from this installation? It will be disabled and hidden. Its bundled files stay with the app; you can restore bundled plugins later.`
+        );
+        if (!confirmed) {
+            return;
+        }
+
+        const previousRemovedPlugins = preferences.removedBundledPlugins.slice();
+        const previousPreference = preferences.plugins[record.id]
+            ? {
+                ...getPluginPreferences(record.id),
+                grants: getPluginPreferences(record.id).grants.slice()
+            }
+            : null;
+        isRemovingPlugin = true;
+        record.removing = true;
+        importButton.disabled = true;
+        importShortcutButton.disabled = true;
+        reloadButton.disabled = true;
+        updateRestoreControl();
+        records.forEach(updateRecordControls);
+        preferences.removedBundledPlugins = Array.from(new Set([
+            ...previousRemovedPlugins,
+            record.id
+        ]));
+        delete preferences.plugins[record.id];
+        if (!savePreferences()) {
+            preferences.removedBundledPlugins = previousRemovedPlugins;
+            if (previousPreference) {
+                preferences.plugins[record.id] = previousPreference;
+            }
+            record.removing = false;
+            isRemovingPlugin = false;
+            importButton.disabled = isLoading || isImporting;
+            importShortcutButton.disabled = isLoading || isImporting;
+            reloadButton.disabled = isLoading || isImporting;
+            records.forEach(updateRecordControls);
+            updateRestoreControl();
+            return;
+        }
+
+        stopPlugin(record.id);
+        if (selectedPluginId === record.id) {
+            closePluginWorkspace();
+        }
+        isRemovingPlugin = false;
+        record.removing = false;
+        importButton.disabled = isLoading || isImporting;
+        importShortcutButton.disabled = isLoading || isImporting;
+        reloadButton.disabled = isLoading || isImporting;
+        records.forEach(updateRecordControls);
+        updateRestoreControl();
+        await reloadPlugins();
+        const reloadFailed = statusElement.classList.contains("is-error");
+        const reloadMessage = statusElement.textContent;
+        setManagerStatus(
+            reloadFailed
+                ? `Removed ${name}, but the plugin list could not be refreshed: ${reloadMessage}`
+                : `Removed ${name} from this installation. Use Restore removed plugins to add it back.`,
+            reloadFailed
+        );
+    }
+
+    async function restoreBundledPlugins() {
+        if (isLoading || isImporting || isRemovingPlugin || preferences.removedBundledPlugins.length === 0) {
+            return;
+        }
+
+        const previousRemovedPlugins = preferences.removedBundledPlugins.slice();
+        preferences.removedBundledPlugins = [];
+        if (!savePreferences()) {
+            preferences.removedBundledPlugins = previousRemovedPlugins;
+            updateRestoreControl();
+            return;
+        }
+
+        updateRestoreControl();
+        await reloadPlugins();
+        const reloadFailed = statusElement.classList.contains("is-error");
+        const reloadMessage = statusElement.textContent;
+        setManagerStatus(
+            reloadFailed
+                ? `Bundled plugins were restored, but the list could not be refreshed: ${reloadMessage}`
+                : "Bundled plugins restored. They are disabled until you enable them.",
+            reloadFailed
         );
     }
 
@@ -2180,6 +2335,7 @@
         isImporting = true;
         importButton.disabled = true;
         importShortcutButton.disabled = true;
+        updateRestoreControl();
         reloadButton.disabled = true;
         records.forEach(updateRecordControls);
         setManagerStatus("Reading plugin folder...", false);
@@ -2220,7 +2376,10 @@
             }
 
             const registry = await readPluginRegistry();
-            registeredPluginIds = new Set(registry.plugins);
+            registeredPluginIds = new Set([
+                ...registry.plugins,
+                ...preferences.additionalRegistryPlugins
+            ]);
             if (registeredPluginIds.has(manifest.id)) {
                 throw new Error(`A built-in plugin already uses the ID "${manifest.id}".`);
             }
@@ -2233,7 +2392,11 @@
                 throw new Error(`A plugin with the ID "${manifest.id}" is already imported.`);
             }
 
-            const browserRegistry = buildBrowserPluginRegistry(registry, importedPackages, manifest.id);
+            const browserRegistry = buildBrowserPluginRegistry(
+                getConfiguredPluginRegistry(registry),
+                importedPackages,
+                manifest.id
+            );
             await storeImportedPluginPackage(
                 manifest,
                 selected.files,
@@ -2282,6 +2445,136 @@
             importShortcutButton.disabled = isLoading || isRemovingPlugin;
             reloadButton.disabled = isLoading || isRemovingPlugin;
             records.forEach(updateRecordControls);
+            updateRegistryUploadControl();
+        }
+    }
+
+    async function uploadPluginRegistry(fileList) {
+        if (isImporting || isLoading || isRemovingPlugin) {
+            return;
+        }
+
+        isImporting = true;
+        importButton.disabled = true;
+        importShortcutButton.disabled = true;
+        registryUploadButton.disabled = true;
+        reloadButton.disabled = true;
+        updateRestoreControl();
+        records.forEach(updateRecordControls);
+        setManagerStatus("Reading registry.json...", false);
+
+        const previousPreferences = preferences;
+        let preferencesUpdated = false;
+        try {
+            if (!fileList || fileList.length !== 1) {
+                throw new Error("Choose one registry.json file.");
+            }
+            const file = fileList[0];
+            if (file.size > MAX_REGISTRY_FILE_SIZE) {
+                throw new Error(`registry.json cannot exceed ${MAX_REGISTRY_FILE_SIZE / 1024} KB.`);
+            }
+
+            let uploadedRegistry;
+            try {
+                uploadedRegistry = JSON.parse(await file.text());
+            } catch (error) {
+                throw new Error(`registry.json is not valid JSON: ${error.message}`);
+            }
+            validateRegistry(uploadedRegistry);
+
+            const bundledRegistry = await readPluginRegistry();
+            const importedPackages = await readImportedPluginPackages();
+            const importedById = new Map(
+                importedPackages
+                    .filter((plugin) => isRecord(plugin) && typeof plugin.id === "string")
+                    .map((plugin) => [plugin.id, plugin])
+            );
+            const bundledPluginIds = new Set(bundledRegistry.plugins);
+
+            for (const id of uploadedRegistry.plugins) {
+                try {
+                    await readPluginRecord(id, bundledPluginIds.has(id) ? null : importedById.get(id));
+                } catch (error) {
+                    throw new Error(`Plugin "${id}" is unavailable or invalid. Check that plugins/${id}/manifest.json and its entry file are present and match the v1 plugin format. ${error.message}`);
+                }
+            }
+
+            const additionalRegistryPlugins = Array.from(new Set(uploadedRegistry.plugins))
+                .filter((id) => !bundledPluginIds.has(id) && !importedById.has(id));
+            const registeredIds = new Set([
+                ...bundledRegistry.plugins,
+                ...additionalRegistryPlugins
+            ]);
+            const nextRemovedPlugins = preferences.removedBundledPlugins.filter((id) =>
+                registeredIds.has(id)
+            );
+            const nextRegistry = {
+                schemaVersion: bundledRegistry.schemaVersion,
+                plugins: Array.from(registeredIds)
+                    .filter((id) => !nextRemovedPlugins.includes(id))
+            };
+            buildBrowserPluginRegistry(nextRegistry, importedPackages);
+
+            const retainedIds = new Set([
+                ...nextRegistry.plugins,
+                ...importedById.keys()
+            ]);
+            const removedRecords = records.filter((record) =>
+                !record.imported && !retainedIds.has(record.id)
+            );
+            const nextPreferences = {
+                ...preferences,
+                plugins: { ...preferences.plugins },
+                removedBundledPlugins: nextRemovedPlugins,
+                additionalRegistryPlugins
+            };
+            removedRecords.forEach((record) => {
+                delete nextPreferences.plugins[record.id];
+            });
+
+            preferences = nextPreferences;
+            if (!savePreferences()) {
+                preferences = previousPreferences;
+                updateRestoreControl();
+                return;
+            }
+            preferencesUpdated = true;
+
+            removedRecords.forEach((record) => stopPlugin(record.id));
+            if (removedRecords.some((record) => record.id === selectedPluginId)) {
+                closePluginWorkspace();
+            }
+
+            await reloadPlugins();
+            const reloadFailed = statusElement.classList.contains("is-error");
+            const reloadMessage = statusElement.textContent;
+            setManagerStatus(
+                reloadFailed
+                    ? `Registry saved, but the plugin list could not be fully updated: ${reloadMessage}`
+                    : `Registry updated. ${additionalRegistryPlugins.length} additional local plugin folder${additionalRegistryPlugins.length === 1 ? "" : "s"} registered; bundled and imported plugins remain included.`,
+                reloadFailed
+            );
+        } catch (error) {
+            if (preferencesUpdated) {
+                preferences = previousPreferences;
+                const preferencesRestored = savePreferences();
+                setManagerStatus(
+                    `Registry upload failed: ${error.message}${preferencesRestored ? "" : " Previous registry settings could not be restored."}`,
+                    true
+                );
+            } else {
+                setManagerStatus(`Registry upload failed: ${error.message}`, true);
+            }
+        } finally {
+            isImporting = false;
+            registryInput.value = "";
+            importButton.disabled = isLoading || isRemovingPlugin;
+            importShortcutButton.disabled = isLoading || isRemovingPlugin;
+            registryUploadButton.disabled = isLoading || isRemovingPlugin;
+            reloadButton.disabled = isLoading || isRemovingPlugin;
+            records.forEach(updateRecordControls);
+            updateRestoreControl();
+            updateRegistryUploadControl();
         }
     }
 
@@ -2299,6 +2592,7 @@
         reloadButton.disabled = true;
         importButton.disabled = true;
         importShortcutButton.disabled = true;
+        updateRegistryUploadControl();
         let importedPackages = [];
         let importedStorageAvailable = true;
         const importWarnings = [];
@@ -2318,16 +2612,27 @@
 
         try {
             const registry = await readPluginRegistry();
-            registeredPluginIds = new Set(registry.plugins);
+            registeredPluginIds = new Set([
+                ...registry.plugins,
+                ...preferences.additionalRegistryPlugins
+            ]);
+            const installedBundledRegistry = getConfiguredPluginRegistry(registry);
+            const importedIds = new Set(importedPackages
+                .filter((plugin) => isRecord(plugin) && typeof plugin.id === "string")
+                .map((plugin) => plugin.id));
             if (importedStorageAvailable) {
                 try {
-                    await synchronizeBrowserPluginRegistry(registry, importedPackages);
+                    await synchronizeBrowserPluginRegistry(installedBundledRegistry, importedPackages);
                 } catch (error) {
                     importWarnings.push(`Browser registry.json could not be updated: ${error.message}`);
                 }
             }
 
-            for (const id of registry.plugins) {
+            for (const id of installedBundledRegistry.plugins) {
+                if (!registry.plugins.includes(id) && importedIds.has(id)) {
+                    importWarnings.push(`Additional plugin "${id}" conflicts with an imported plugin and was skipped.`);
+                    continue;
+                }
                 try {
                     records.push(await readPluginRecord(id));
                 } catch (error) {
@@ -2416,6 +2721,8 @@
             reloadButton.disabled = isImporting || isRemovingPlugin;
             importButton.disabled = isImporting || isRemovingPlugin;
             importShortcutButton.disabled = isImporting || isRemovingPlugin;
+            updateRegistryUploadControl();
+            updateRestoreControl();
             records.forEach(updateRecordControls);
             if (typeof onChatBarPluginsChanged === "function") {
                 onChatBarPluginsChanged();
@@ -2445,8 +2752,11 @@
         statusElement = options.statusElement;
         reloadButton = options.reloadButton;
         importButton = options.importButton;
+        registryUploadButton = options.registryUploadButton;
+        restoreBundledButton = options.restoreBundledButton;
         importShortcutButton = options.importShortcutButton;
         importInput = options.importInput;
+        registryInput = options.registryInput;
         notificationRegion = options.notificationRegion;
         navigationElement = options.navigationElement;
         workspaceTitleElement = options.workspaceTitleElement;
@@ -2472,6 +2782,9 @@
             ["plugin status", statusElement],
             ["reload button", reloadButton],
             ["plugin manager import button", importButton],
+            ["registry upload button", registryUploadButton],
+            ["registry file input", registryInput],
+            ["restore bundled plugins button", restoreBundledButton],
             ["sidebar import button", importShortcutButton],
             ["folder input", importInput],
             ["plugin navigation", navigationElement],
@@ -2503,7 +2816,12 @@
         try {
             preferences = readPreferences();
         } catch (error) {
-            preferences = { version: 1, plugins: {} };
+            preferences = {
+                version: 1,
+                plugins: {},
+                removedBundledPlugins: [],
+                additionalRegistryPlugins: []
+            };
             preferencesWarning = `${error.message} Review permissions and enable plugins again.`;
         }
 
@@ -2511,9 +2829,14 @@
         window.addEventListener("online", handleOnline);
         reloadButton.addEventListener("click", reloadPlugins);
         importButton.addEventListener("click", () => importInput.click());
+        registryUploadButton.addEventListener("click", () => registryInput.click());
+        registryInput.addEventListener("change", () => uploadPluginRegistry(registryInput.files));
+        restoreBundledButton.addEventListener("click", restoreBundledPlugins);
         importShortcutButton.addEventListener("click", () => importInput.click());
         importInput.addEventListener("change", () => importPluginFolder(importInput.files));
         workspaceNoticeManageButton.addEventListener("click", onManagePlugins);
+        updateRestoreControl();
+        updateRegistryUploadControl();
         setPluginNavigationMessage("Loading plugins...", true);
         reloadPlugins();
     }
