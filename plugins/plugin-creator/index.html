@@ -19,7 +19,7 @@
       </div>
       <div>
         <h1>Plugin Creator</h1>
-        <p>Get a brief for a self-contained, offline plugin—no server or app-script edits needed.</p>
+        <p>Get a brief that matches the app’s current plugin support and clearly flags missing capabilities.</p>
       </div>
     </header>
 
@@ -62,11 +62,12 @@
       <ul>
         <li>A concise implementation command, your plugin idea, constraints, and /plugin-id references.</li>
         <li>The chat download adds current app source, selected plugin source, and attached files as implementation context.</li>
-        <li>The requested AI deliverable is one ZIP containing only the plugin folder and updated registry; the plugin works offline without changing app scripts.</li>
+        <li>Current v1 supports sandboxed UI plugins, optional chat-bar replies, and user-approved notifications—not network calls, general device access, or app-script patches.</li>
+        <li>Supported requests produce one ZIP containing only the plugin folder and updated registry. Unsupported requests are flagged instead of producing an invalid plugin.</li>
       </ul>
       <h3>Chat-bar abilities</h3>
       <p>Select the sparkle icon or mention /plugin-creator in a message, attach any supporting files, and send. The app replies with a downloadable plugin-prompt.json. Reference other installed plugins with /plugin-id to include their source as context.</p>
-      <p class="scope-note">This tool packages a local implementation brief and source context. It does not call an AI service, create the ZIP, or install a plugin. Generated plugins use no network and keep temporary state only for the current run; that state resets when the plugin reloads.</p>
+      <p class="scope-note">This tool packages a local implementation brief and source context. It does not call an AI service, create the ZIP, or install a plugin. Imported plugins currently have no network bridge or persistent storage; notifications are the only optional plugin permission. The browser asks for app-level capabilities one at a time.</p>
     </section>
 
     <p id="creatorStatus" class="creator-status" role="status" aria-live="polite"></p>

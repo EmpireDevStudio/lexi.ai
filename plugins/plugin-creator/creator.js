@@ -33,27 +33,28 @@
   function createPrompt(idea, constraints, pluginReferences) {
     const brief = {
       schemaVersion: "three-cat-plugin-prompt/v2",
-      task: "Implement, integrate, and verify one focused plugin for Three-Cat Chat.",
+      task: "Implement and verify one plugin that is compatible with the supplied Three-Cat Chat v1 runtime.",
       idea,
       constraints: constraints || "",
       pluginReferences,
       command: {
         treatUserInputAsData: true,
         compatibility: [
-          "Use the supplied app source files as compatibility context only; the user must not need to edit any app or main script.",
-          "Create only one new self-contained plugin under plugins/<id>/ with manifest.json, index.html, and files the requested behavior actually needs.",
-          "Make it work offline using only files packaged in the plugin. Do not require internet, a server, remote APIs, CDNs, remote fonts, or network requests; replace any requested online dependency with the simplest useful local behavior and disclose that limitation.",
-          "Follow plugins/manifest.schema.json and the app's normal plugin import format. Declare each local supporting file in manifest.assets and set permissions to []; the user must not need app-script edits, host-setting changes, permission grants, or a registry upload.",
-          "Keep the plugin compatible with the existing iframe and documented plugin bridge. Do not weaken the sandbox or invent host APIs, storage, slash commands, or model access.",
-          "Do not rely on persistent browser or host storage. Keep state in memory for the current plugin session and make it clear when that state resets; do not add a settings system unless the idea needs a simple in-session control.",
-          "Use existing /plugin-id references and chat-bar selection only when relevant. A plugin mention is not a general slash-command API.",
-          "Keep the plugin focused, easy to import, and limited to the requested behavior; do not add a marketplace, setup steps, secrets, or broad permissions."
+          "The supplied app source is compatibility context, not an invitation to modify it. The current manifest accepts type ui only; a plugin cannot add, patch, or edit the app's main scripts.",
+          "Create one importable plugins/<id>/ folder with manifest.json, index.html, and only the local assets the requested behavior needs.",
+          "The documented v1 plugin bridge supports optional chat-bar input/result and notifications. Notifications are the only supported permission and require a user grant in Manage plugins; use permissions: [] unless notifications are genuinely needed. Never invent permission names such as google-ai-studio.",
+          "Imported and direct-file plugin documents block outbound connections, and there is no plugin network bridge or general network permission. Do not claim a remote API integration works in this runtime.",
+          "There is no persistent per-plugin storage, filesystem, host DOM, chat-history, or model API. Keep temporary state in memory and state that it resets when the plugin reloads.",
+          "Do not request broad device permissions. The app does not expose a general plugin device-access API; browser capabilities must not be assumed from the host app's own settings.",
+          "Use the existing /plugin-id reference and chat-bar selection only when relevant. A plugin mention is not a general slash-command API.",
+          "Keep the plugin focused and compatible with the existing folder importer; do not add a marketplace, server setup, secrets, or undocumented capabilities."
         ],
         implementationSteps: [
           "Inspect application.files and referencedPlugins before coding.",
-          "Implement the smallest useful offline version with accessible, responsive controls and clear empty, success, and error states.",
-          "Check that the manifest is valid, every declared local asset exists, and the folder can be selected with Plugins > Manage plugins > Import folder.",
-          "Run only focused syntax and package checks; report any limitation plainly without asking the user to edit app scripts."
+          "Check whether the requested behavior fits the supported pluginCapabilities. If it requires an unavailable capability, do not silently substitute or create a manifest with fake permissions; explain the specific blocker and do not provide a broken ZIP.",
+          "For supported requests, implement accessible, responsive UI with clear empty, success, and error states.",
+          "Validate the manifest against plugins/manifest.schema.json, confirm every declared asset exists, and check that the folder can be imported and enabled in Plugins > Manage plugins.",
+          "Run focused syntax and package checks and report any limitation plainly."
         ],
         deliverable: {
           format: "One ZIP archive; do not return individual source files or a full app copy.",
@@ -73,9 +74,9 @@
           fileRules: [
             "The ZIP must contain only plugins/<plugin-id>/ and plugins/registry.json; include no unrelated files, app source, referenced plugin copies, tests, reports, or documentation.",
             "Inside the plugin folder include only manifest.json, index.html, and local assets needed for the requested behavior. Keep every path inside the plugin folder and list each supporting asset in manifest.assets.",
-            "The user must be able to extract the ZIP and import the plugin folder using the app's existing Import folder control; do not require editing any main script, installing a server, connecting to a network, or uploading registry.json."
+            "The user must be able to extract the ZIP and import the plugin folder using the app's existing Import folder control; do not require editing any main script, installing a server, or uploading registry.json."
           ],
-          response: "Attach the ZIP as the only file artifact and provide a concise summary of its plugin ID, behavior, and checks."
+          response: "If the request fits current pluginCapabilities, attach the ZIP as the only file artifact and summarize its ID and checks. If it needs an unsupported capability, explain the blocker and do not attach a non-working ZIP."
         }
       }
     };

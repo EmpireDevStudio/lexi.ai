@@ -577,7 +577,7 @@ textarea {
 .plugin-manager-workspace .plugin-manager {
   max-width: 860px;
   margin: 0 auto;
-  padding: 0;
+  padding: 8px 0 0;
   border: 0;
 }
 
@@ -1357,7 +1357,7 @@ textarea {
   padding: 6px 11px;
   border-radius: var(--radius-sm);
   background: var(--accent);
-  color: #fff;
+  color: #28170d;
   align-items: center;
   font-size: 11px;
   text-decoration: none;
@@ -1553,7 +1553,7 @@ textarea {
   gap: 10px;
 }
 
-.plugin-manager-header h3 {
+.plugin-manager-header h2 {
   margin: 0;
   font-size: 13px;
   font-weight: 600;

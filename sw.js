@@ -1,4 +1,4 @@
-const CACHE_NAME = "three-cat-chat-v36";
+const CACHE_NAME = "three-cat-chat-v37";
 const ASSETS = [
   "./",
   "./index.html",
@@ -15,10 +15,6 @@ const ASSETS = [
   "./assets/cat-lexi.png",
   "./plugins/registry.json",
   "./plugins/manifest.schema.json",
-  "./plugins/hello-notify/manifest.json",
-  "./plugins/hello-notify/index.html",
-  "./plugins/hello-notify/plugin.css",
-  "./plugins/hello-notify/plugin.js",
   "./plugins/plugin-creator/manifest.json",
   "./plugins/plugin-creator/index.html",
   "./plugins/plugin-creator/creator.css",

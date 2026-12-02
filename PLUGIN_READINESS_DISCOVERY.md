@@ -2,7 +2,7 @@
 
 ## Implemented v1 baseline
 
-The app now includes a conservative plugin foundation in `plugin-host.js` and `plugins/`. It uses an explicit same-origin registry, per-plugin folders, sandboxed UI iframes without `allow-same-origin`, a versioned and validated message bridge, and default-deny permission grants. The `hello-notify` example demonstrates the explicitly granted notification permission. The optional chat-bar bridge is limited to bounded text input and output; plugins do not receive access to chat history, chat state, or host storage.
+The app's v1 plugin foundation in `plugin-host.js` and `plugins/` supports UI plugins only. It uses an explicit registry, per-plugin folders, sandboxed iframes without `allow-same-origin`, a versioned and validated message bridge, and default-deny permission grants. Notifications are the only supported plugin permission; the optional chat-bar bridge is limited to bounded text input and output. Plugins do not receive chat history, chat state, host storage, general device access, or a network bridge. The current registry bundles Plugin Creator; there is no bundled `hello-notify` example.
 
 This baseline is intentionally not a third-party marketplace or a claim that arbitrary untrusted code is risk-free. Plugin files are reviewed app content; the registry is explicit, and the static app cannot protect secrets or provide trusted server-side authority. The questions below remain useful for deciding which future capabilities to add and what additional review, testing, or backend support they require.
 

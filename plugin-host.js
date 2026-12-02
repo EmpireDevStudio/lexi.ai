@@ -727,7 +727,11 @@
             if (typeof permission !== "string" ||
                 !Object.prototype.hasOwnProperty.call(SUPPORTED_PERMISSIONS, permission) ||
                 uniquePermissions.has(permission)) {
-                throw new Error(`The manifest requests an unsupported or duplicate permission: ${permission}`);
+                throw new Error(
+                    `Unsupported or duplicate permission "${permission}". ` +
+                    `Plugin API v1 supports only: ${Object.keys(SUPPORTED_PERMISSIONS).join(", ")}. ` +
+                    "A manifest permission does not add network or device access."
+                );
             }
             uniquePermissions.add(permission);
         }
