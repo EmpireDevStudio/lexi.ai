@@ -35,16 +35,92 @@
     gravityPull: 1.0,
     catOpacity: 0.34,
     showTrack: false,
-    showTrails: true
+    showTrails: true,
+    backgroundNotifications: false,
+    keepScreenAwake: false
   };
   const compactViewportQuery = window.matchMedia("(max-width: 720px)");
+  const displayModeQuery = window.matchMedia("(display-mode: standalone)");
+  let chatStorageReadWarning = "";
+  let chatStorageWriteWarning = "";
 
   function safeReadStorage() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return null;
-      return JSON.parse(raw);
-    } catch {
+      const saved = JSON.parse(raw);
+      if (!saved || typeof saved !== "object" || Array.isArray(saved) ||
+          !Array.isArray(saved.chats)) {
+        chatStorageReadWarning = "Saved chat history has an unsupported format. A new chat was created.";
+        return null;
+      }
+
+      const seenChatIds = new Set();
+      let discardedItems = 0;
+      const chats = saved.chats.reduce((validChats, chat) => {
+        if (!chat || typeof chat !== "object" || typeof chat.id !== "string" ||
+            !chat.id || seenChatIds.has(chat.id) || !Array.isArray(chat.messages)) {
+          discardedItems++;
+          return validChats;
+        }
+
+        seenChatIds.add(chat.id);
+        const messages = chat.messages.reduce((validMessages, message) => {
+          if (!message || typeof message !== "object" || Array.isArray(message)) {
+            discardedItems++;
+            return validMessages;
+          }
+
+          const attachments = Array.isArray(message.attachments)
+            ? message.attachments.reduce((validAttachments, attachment) => {
+              if (!attachment || typeof attachment !== "object" ||
+                  typeof attachment.id !== "string" || typeof attachment.name !== "string") {
+                discardedItems++;
+                return validAttachments;
+              }
+              validAttachments.push({
+                id: attachment.id,
+                name: attachment.name,
+                type: typeof attachment.type === "string" ? attachment.type : "application/octet-stream",
+                size: Number.isFinite(attachment.size) ? Math.max(0, attachment.size) : 0
+              });
+              return validAttachments;
+            }, [])
+            : [];
+
+          validMessages.push({
+            role: message.role === "assistant" ? "assistant" : "user",
+            text: typeof message.text === "string" ? message.text : "",
+            ts: Number.isFinite(message.ts) ? message.ts : Date.now(),
+            attachments,
+            pluginReferences: Array.isArray(message.pluginReferences)
+              ? message.pluginReferences.filter((reference) => typeof reference === "string")
+              : []
+          });
+          return validMessages;
+        }, []);
+
+        validChats.push({
+          id: chat.id,
+          title: typeof chat.title === "string" ? chat.title : "New chat",
+          createdAt: Number.isFinite(chat.createdAt) ? chat.createdAt : Date.now(),
+          messages
+        });
+        return validChats;
+      }, []);
+
+      if (discardedItems > 0) {
+        chatStorageReadWarning = "Some invalid saved chat data was skipped to keep the app usable.";
+      }
+      if (chats.length === 0) {
+        chatStorageReadWarning = "No valid saved chats were found. A new chat was created.";
+        return null;
+      }
+      return { ...saved, chats };
+    } catch (error) {
+      chatStorageReadWarning = error instanceof SyntaxError
+        ? "Saved chat history could not be read. The app opened a new chat."
+        : "Browser storage is unavailable, so saved chat history could not be read.";
       return null;
     }
   }
@@ -52,9 +128,35 @@
   function safeWriteStorage(data) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-    } catch {
-      // Ignore storage errors in restricted environments
+      chatStorageWriteWarning = "";
+      return true;
+    } catch (error) {
+      chatStorageWriteWarning = error && /quota/i.test(error.name || "")
+        ? "Browser storage is full. Chat changes are not being saved; free storage and try again."
+        : "Browser storage is unavailable. Chat changes are not being saved; allow storage and try again.";
+      return false;
     }
+  }
+
+  function getSavedSetting(value, fallback, min, max) {
+    return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+  }
+
+  function normalizeSavedSettings(value) {
+    const saved = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    return {
+      orbitSpeed: getSavedSetting(saved.orbitSpeed, DEFAULT_SETTINGS.orbitSpeed, 0.3, 2.5),
+      gravityPull: getSavedSetting(saved.gravityPull, DEFAULT_SETTINGS.gravityPull, 0.4, 2.2),
+      catOpacity: getSavedSetting(saved.catOpacity, DEFAULT_SETTINGS.catOpacity, 0.2, 1),
+      showTrack: typeof saved.showTrack === "boolean" ? saved.showTrack : DEFAULT_SETTINGS.showTrack,
+      showTrails: typeof saved.showTrails === "boolean" ? saved.showTrails : DEFAULT_SETTINGS.showTrails,
+      backgroundNotifications: typeof saved.backgroundNotifications === "boolean"
+        ? saved.backgroundNotifications
+        : DEFAULT_SETTINGS.backgroundNotifications,
+      keepScreenAwake: typeof saved.keepScreenAwake === "boolean"
+        ? saved.keepScreenAwake
+        : DEFAULT_SETTINGS.keepScreenAwake
+    };
   }
 
   function makeId() {
@@ -74,9 +176,11 @@
     if (saved && Array.isArray(saved.chats) && saved.chats.length > 0) {
       return {
         chats: saved.chats,
-        activeChatId: saved.activeChatId || saved.chats[0].id,
+        activeChatId: saved.chats.some((chat) => chat.id === saved.activeChatId)
+          ? saved.activeChatId
+          : saved.chats[0].id,
         historyCollapsed: compactViewportQuery.matches || Boolean(saved.historyCollapsed),
-        settings: { ...DEFAULT_SETTINGS, ...(saved.settings || {}) }
+        settings: normalizeSavedSettings(saved.settings)
       };
     }
 
@@ -100,9 +204,19 @@
   const messageObjectUrls = new Set();
   let filePreviewObjectUrl = "";
   let isSendingMessage = false;
+  let deferredInstallPrompt = null;
+  let serviceWorkerRegistration = null;
+  let serviceWorkerFailure = "";
+  let wakeLockSentinel = null;
+  let wakeLockRequest = null;
+  let wakeLockFailure = "";
 
   function persist() {
-    safeWriteStorage(state);
+    if (!safeWriteStorage(state)) {
+      setComposerFeedback(chatStorageWriteWarning, true);
+    } else if (chatStorageReadWarning) {
+      setComposerFeedback(chatStorageReadWarning, true);
+    }
   }
 
   function openAttachmentDatabase() {
@@ -194,9 +308,11 @@
   const collapsePluginBtn = document.getElementById("collapsePluginBtn");
   const managePluginsBtn = document.getElementById("managePluginsBtn");
   const pluginWorkspace = document.getElementById("pluginWorkspace");
+  const pluginManagerWorkspace = document.getElementById("pluginManagerWorkspace");
   const pluginBackToChatBtn = document.getElementById("pluginBackToChatBtn");
-  const pluginWorkspaceSettingsBtn = document.getElementById("pluginWorkspaceSettingsBtn");
-  const pluginWorkspaceNoticeSettingsBtn = document.getElementById("pluginWorkspaceNoticeSettingsBtn");
+  const pluginManagerBackBtn = document.getElementById("pluginManagerBackBtn");
+  const pluginWorkspaceManageBtn = document.getElementById("pluginWorkspaceManageBtn");
+  const pluginWorkspaceNoticeManageBtn = document.getElementById("pluginWorkspaceNoticeManageBtn");
   const navNewChatBtn = document.getElementById("navNewChatBtn");
   const navSettingsBtn = document.getElementById("navSettingsBtn");
   const brandBtn = document.getElementById("brandBtn");
@@ -215,6 +331,7 @@
   const composerAttachments = document.getElementById("composerAttachments");
   const pluginMentionPopup = document.getElementById("pluginMentionPopup");
   let pluginPanelOpen = false;
+  let activeMainView = "chat";
   const filePreviewDialog = document.getElementById("filePreviewDialog");
   const filePreviewTitle = document.getElementById("filePreviewTitle");
   const filePreviewContent = document.getElementById("filePreviewContent");
@@ -223,6 +340,7 @@
 
   const settingsModal = document.getElementById("settingsModal");
   const closeSettingsBtn = document.getElementById("closeSettingsBtn");
+  let settingsReturnFocus = null;
   const speedRange = document.getElementById("speedRange");
   const gravityRange = document.getElementById("gravityRange");
   const opacityRange = document.getElementById("opacityRange");
@@ -231,6 +349,18 @@
   const opacityValue = document.getElementById("opacityValue");
   const showTrackToggle = document.getElementById("showTrackToggle");
   const showTrailsToggle = document.getElementById("showTrailsToggle");
+  const chatBarPluginSettings = document.getElementById("chatBarPluginSettings");
+  const chatBarPluginSettingsStatus = document.getElementById("chatBarPluginSettingsStatus");
+  const installAppBtn = document.getElementById("installAppBtn");
+  const deviceInstallStatus = document.getElementById("deviceInstallStatus");
+  const deviceNotificationsToggle = document.getElementById("deviceNotificationsToggle");
+  const deviceNotificationStatus = document.getElementById("deviceNotificationStatus");
+  const deviceWakeLockToggle = document.getElementById("deviceWakeLockToggle");
+  const deviceWakeLockStatus = document.getElementById("deviceWakeLockStatus");
+  const protectStorageBtn = document.getElementById("protectStorageBtn");
+  const deviceStorageStatus = document.getElementById("deviceStorageStatus");
+  const deviceConnectionStatus = document.getElementById("deviceConnectionStatus");
+  const deviceOfflineStatus = document.getElementById("deviceOfflineStatus");
   const resetSettingsBtn = document.getElementById("resetSettingsBtn");
   const clearChatsBtn = document.getElementById("clearChatsBtn");
 
@@ -295,16 +425,27 @@
     renderPluginPanelVisibility();
   }
 
-  function setPluginWorkspaceView(isOpen) {
-    pluginWorkspace.hidden = !isOpen;
-    if (isOpen && compactViewportQuery.matches && pluginPanelOpen) {
+  function setMainWorkspaceView(view) {
+    activeMainView = view;
+    pluginManagerWorkspace.hidden = view !== "manager";
+    pluginWorkspace.hidden = view !== "plugin";
+    const showChat = view === "chat";
+    chatContent.hidden = !showChat;
+    composerWrap.hidden = !showChat;
+    if (!showChat && compactViewportQuery.matches && pluginPanelOpen) {
       togglePluginPanel(false);
     }
-    chatContent.hidden = isOpen;
-    composerWrap.hidden = isOpen;
-    if (!isOpen) {
+    if (showChat) {
       resizeCanvas();
       scheduleCanvasRender();
+    }
+  }
+
+  function setPluginWorkspaceView(isOpen) {
+    if (isOpen) {
+      setMainWorkspaceView("plugin");
+    } else if (activeMainView === "plugin") {
+      setMainWorkspaceView("chat");
     }
   }
 
@@ -641,6 +782,331 @@
     return row;
   }
 
+  function setDeviceStatus(element, message, isError) {
+    element.textContent = message;
+    element.classList.toggle("is-error", Boolean(isError));
+  }
+
+  function isInstallableOrigin() {
+    const host = window.location.hostname.toLowerCase();
+    return window.location.protocol === "https:" ||
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "[::1]" ||
+      host === "::1";
+  }
+
+  function isStandaloneApp() {
+    return displayModeQuery.matches || window.navigator.standalone === true;
+  }
+
+  function getInstallInstructions() {
+    if (!isInstallableOrigin()) {
+      return "To install, open the app from an HTTPS address. Direct file mode still works locally but cannot install as an app.";
+    }
+
+    const userAgent = window.navigator.userAgent;
+    const isAppleMobile = /iPhone|iPad|iPod/.test(userAgent) ||
+      (window.navigator.platform === "MacIntel" && window.navigator.maxTouchPoints > 1);
+    if (isAppleMobile) {
+      return "Open this HTTPS page in Safari, tap Share, then choose Add to Home Screen.";
+    }
+    return "Open your browser menu and choose Install app or Add to Home Screen if no install prompt appears.";
+  }
+
+  function updateInstallControl() {
+    if (isStandaloneApp()) {
+      installAppBtn.disabled = true;
+      installAppBtn.textContent = "Installed";
+      setDeviceStatus(deviceInstallStatus, "Running as an installed app. Browser and operating-system policies still control background activity.", false);
+      return;
+    }
+
+    installAppBtn.disabled = false;
+    installAppBtn.textContent = deferredInstallPrompt ? "Install app" : "Install instructions";
+    setDeviceStatus(
+      deviceInstallStatus,
+      deferredInstallPrompt
+        ? "This browser can install the app as a standalone window."
+        : getInstallInstructions(),
+      false
+    );
+  }
+
+  function updateConnectionStatus() {
+    setDeviceStatus(
+      deviceConnectionStatus,
+      window.navigator.onLine
+        ? "Browser reports an internet connection."
+        : "Browser reports offline. Local chats and cached app files remain available; network-backed plugins may not.",
+      false
+    );
+  }
+
+  function updateOfflineStatus() {
+    if (!isInstallableOrigin()) {
+      setDeviceStatus(deviceOfflineStatus, "Service-worker caching and installation need HTTPS. Local file mode remains available.", false);
+      return;
+    }
+    if (!("serviceWorker" in navigator)) {
+      setDeviceStatus(deviceOfflineStatus, "This browser does not support offline app caching.", true);
+      return;
+    }
+    if (serviceWorkerFailure) {
+      setDeviceStatus(deviceOfflineStatus, `Offline app setup failed: ${serviceWorkerFailure}`, true);
+      return;
+    }
+    setDeviceStatus(
+      deviceOfflineStatus,
+      serviceWorkerRegistration && serviceWorkerRegistration.active
+        ? "The app shell and bundled plugins are cached for offline use."
+        : "Preparing the offline app files…",
+      false
+    );
+  }
+
+  function updateDeviceSettings() {
+    updateInstallControl();
+    updateConnectionStatus();
+    updateOfflineStatus();
+
+    const notificationsSupported = window.isSecureContext && "Notification" in window;
+    if (notificationsSupported && Notification.permission === "denied" &&
+        state.settings.backgroundNotifications) {
+      state.settings.backgroundNotifications = false;
+      persist();
+    }
+    deviceNotificationsToggle.checked = Boolean(state.settings.backgroundNotifications);
+    deviceNotificationsToggle.disabled = !notificationsSupported || Notification.permission === "denied";
+    if (!("Notification" in window)) {
+      setDeviceStatus(deviceNotificationStatus, "Browser notifications are not supported here.", true);
+    } else if (!window.isSecureContext) {
+      setDeviceStatus(deviceNotificationStatus, "Browser notifications require a secure HTTPS app.", true);
+    } else if (Notification.permission === "denied") {
+      setDeviceStatus(deviceNotificationStatus, "Notifications are blocked in browser settings. Change this site's permission there to enable them.", true);
+    } else if (state.settings.backgroundNotifications) {
+      setDeviceStatus(deviceNotificationStatus, "Enabled. Plugin alerts appear only while the app is running in the background.", false);
+    } else if (Notification.permission === "granted") {
+      setDeviceStatus(deviceNotificationStatus, "Browser access is granted, but app alerts are off.", false);
+    } else {
+      setDeviceStatus(deviceNotificationStatus, "The browser asks for permission only when you turn this on.", false);
+    }
+
+    const wakeLockSupported = window.isSecureContext && navigator.wakeLock &&
+      typeof navigator.wakeLock.request === "function";
+    deviceWakeLockToggle.checked = Boolean(state.settings.keepScreenAwake);
+    deviceWakeLockToggle.disabled = !wakeLockSupported;
+    if (!wakeLockSupported) {
+      setDeviceStatus(deviceWakeLockStatus, "Screen wake lock is not available in this browser or app context.", false);
+    } else if (!state.settings.keepScreenAwake) {
+      setDeviceStatus(deviceWakeLockStatus, "Off. The browser may still dim or suspend the device normally.", false);
+    } else if (document.hidden) {
+      setDeviceStatus(deviceWakeLockStatus, "Paused while the app is in the background; it will retry when visible.", false);
+    } else if (wakeLockFailure) {
+      setDeviceStatus(deviceWakeLockStatus, `Screen wake lock unavailable: ${wakeLockFailure}`, true);
+    } else if (wakeLockSentinel && !wakeLockSentinel.released) {
+      setDeviceStatus(deviceWakeLockStatus, "Active while this app is visible. The browser can release it at any time.", false);
+    } else {
+      setDeviceStatus(deviceWakeLockStatus, "Requested. Keep the app visible; operating-system power policies still apply.", false);
+    }
+
+    const storageAvailable = navigator.storage &&
+      typeof navigator.storage.persisted === "function" &&
+      typeof navigator.storage.persist === "function";
+    protectStorageBtn.disabled = !storageAvailable;
+    if (!storageAvailable && !deviceStorageStatus.textContent) {
+      setDeviceStatus(deviceStorageStatus, "This browser does not expose persistent storage controls.", false);
+    }
+  }
+
+  async function refreshPersistentStorageStatus() {
+    const details = [];
+    let hasError = false;
+    const storage = navigator.storage;
+    if (!storage) {
+      details.push("This browser does not expose origin storage controls.");
+    } else {
+      if (typeof storage.persisted === "function") {
+        try {
+          const persisted = await storage.persisted();
+          details.push(persisted
+            ? "Persistent storage is granted for this app origin."
+            : "The browser may clear this origin's data under storage pressure.");
+        } catch (error) {
+          details.push(`Could not check persistent storage: ${error.message}`);
+          hasError = true;
+        }
+      } else {
+        details.push("The browser does not report persistent storage status.");
+      }
+
+      if (typeof storage.estimate === "function") {
+        try {
+          const estimate = await storage.estimate();
+          if (Number.isFinite(estimate.usage) && Number.isFinite(estimate.quota)) {
+            details.push(`Origin-wide usage is ${formatFileSize(estimate.usage)} of an estimated ${formatFileSize(estimate.quota)} quota.`);
+          }
+        } catch (error) {
+          details.push(`Could not estimate origin storage: ${error.message}`);
+          hasError = true;
+        }
+      }
+    }
+
+    if (window.ChatPluginHost &&
+        typeof window.ChatPluginHost.getStorageSummary === "function") {
+      try {
+        const summary = await window.ChatPluginHost.getStorageSummary();
+        const sizeNote = summary.packagesWithoutSizeMetadata
+          ? ` ${summary.packagesWithoutSizeMetadata} older package(s) have no size record.`
+          : "";
+        details.push(
+          `Plugin storage (${summary.databaseName}): ${summary.importedPluginCount} imported folder(s), ` +
+          `${summary.importedFileCount} file(s), ${formatFileSize(summary.importedBytes)} recorded in IndexedDB.${sizeNote}`
+        );
+        if (summary.registryStoragePath) {
+          const updatedAt = summary.registryUpdatedAt
+            ? new Date(summary.registryUpdatedAt).toLocaleString()
+            : "unknown";
+          details.push(
+            `Browser ${summary.registryStoragePath} lists ${summary.registeredPluginCount} plugin(s); last updated ${updatedAt}.`
+          );
+        } else {
+          details.push("The browser registry.json will be created when the plugin list is synchronized.");
+        }
+      } catch (error) {
+        details.push(`Could not read plugin storage details: ${error.message}`);
+        hasError = true;
+      }
+    }
+
+    setDeviceStatus(deviceStorageStatus, details.join(" "), hasError);
+  }
+
+  async function requestPersistentStorage() {
+    if (!navigator.storage || typeof navigator.storage.persist !== "function") {
+      setDeviceStatus(deviceStorageStatus, "This browser does not expose persistent storage requests.", true);
+      return;
+    }
+    protectStorageBtn.disabled = true;
+    setDeviceStatus(deviceStorageStatus, "Asking the browser to protect local app data…", false);
+    try {
+      const persisted = await navigator.storage.persist();
+      setDeviceStatus(
+        deviceStorageStatus,
+        persisted
+          ? "Persistent storage granted. The browser will reduce automatic cleanup, but this is not a backup."
+          : "The browser declined persistent storage. Export or copy important content before clearing browser data.",
+        !persisted
+      );
+    } catch (error) {
+      setDeviceStatus(deviceStorageStatus, `Could not protect local data: ${error.message}`, true);
+    } finally {
+      updateDeviceSettings();
+      await refreshPersistentStorageStatus();
+    }
+  }
+
+  async function handleInstallRequest() {
+    if (isStandaloneApp()) return;
+    if (!deferredInstallPrompt) {
+      setDeviceStatus(deviceInstallStatus, getInstallInstructions(), false);
+      return;
+    }
+
+    installAppBtn.disabled = true;
+    let promptOutcomeMessage = "";
+    try {
+      const promptEvent = deferredInstallPrompt;
+      deferredInstallPrompt = null;
+      await promptEvent.prompt();
+      const choice = await promptEvent.userChoice;
+      promptOutcomeMessage = choice.outcome === "accepted"
+        ? "Installation started. Finish the confirmation in your browser."
+        : "Installation was dismissed. You can install later from the browser menu.";
+    } catch (error) {
+      promptOutcomeMessage = `Could not open the install prompt: ${error.message}`;
+    } finally {
+      updateInstallControl();
+      if (promptOutcomeMessage && !isStandaloneApp()) {
+        setDeviceStatus(deviceInstallStatus, promptOutcomeMessage, promptOutcomeMessage.startsWith("Could not"));
+      }
+    }
+  }
+
+  async function requestScreenWakeLock() {
+    if (!state.settings.keepScreenAwake || document.hidden) return;
+    if (!navigator.wakeLock || typeof navigator.wakeLock.request !== "function") {
+      setDeviceStatus(deviceWakeLockStatus, "Screen wake lock is not supported by this browser.", true);
+      return;
+    }
+    if (wakeLockSentinel && !wakeLockSentinel.released) return;
+    if (wakeLockRequest) return wakeLockRequest;
+
+    wakeLockRequest = (async () => {
+      try {
+        const sentinel = await navigator.wakeLock.request("screen");
+        if (!state.settings.keepScreenAwake || document.hidden) {
+          await sentinel.release();
+          return;
+        }
+        wakeLockSentinel = sentinel;
+        wakeLockFailure = "";
+        sentinel.addEventListener("release", () => {
+          if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+          updateDeviceSettings();
+        });
+        updateDeviceSettings();
+      } catch (error) {
+        if (state.settings.keepScreenAwake && !document.hidden) {
+          wakeLockFailure = error.message || String(error);
+          setDeviceStatus(deviceWakeLockStatus, `Could not keep the screen awake: ${wakeLockFailure}`, true);
+        }
+      } finally {
+        wakeLockRequest = null;
+      }
+    })();
+    return wakeLockRequest;
+  }
+
+  function releaseScreenWakeLock() {
+    if (!wakeLockSentinel) return;
+    const sentinel = wakeLockSentinel;
+    wakeLockSentinel = null;
+    sentinel.release().catch((error) => {
+      wakeLockFailure = error.message || String(error);
+      setDeviceStatus(deviceWakeLockStatus, `Could not release the screen wake lock: ${wakeLockFailure}`, true);
+    });
+  }
+
+  async function showSystemNotification(title, message) {
+    if (!state.settings.backgroundNotifications || !document.hidden ||
+        !("Notification" in window) || Notification.permission !== "granted") {
+      return;
+    }
+
+    const options = {
+      body: String(message).slice(0, 240),
+      icon: "assets/app-icon-192.png",
+      tag: `three-cat-chat-${Date.now()}`,
+      data: { url: "./index.html" }
+    };
+    try {
+      if (serviceWorkerRegistration &&
+          typeof serviceWorkerRegistration.showNotification === "function") {
+        await serviceWorkerRegistration.showNotification(String(title).slice(0, 80), options);
+      } else {
+        const notification = new Notification(String(title).slice(0, 80), options);
+        notification.addEventListener("click", () => {
+          window.focus();
+          notification.close();
+        }, { once: true });
+      }
+    } catch (error) {
+      setDeviceStatus(deviceNotificationStatus, `Could not show a browser notification: ${error.message}`, true);
+    }
+  }
+
   function renderSettingsUI() {
     const s = state.settings;
     speedRange.value = String(s.orbitSpeed);
@@ -651,6 +1117,68 @@
     opacityValue.textContent = Math.round(s.catOpacity * 100) + "%";
     showTrackToggle.checked = Boolean(s.showTrack);
     showTrailsToggle.checked = Boolean(s.showTrails);
+    updateDeviceSettings();
+  }
+
+  function renderChatBarPluginSettings() {
+    chatBarPluginSettings.replaceChildren();
+    chatBarPluginSettingsStatus.textContent = "";
+    chatBarPluginSettingsStatus.classList.remove("is-error");
+    chatBarPluginSettingsStatus.hidden = true;
+
+    if (!window.ChatPluginHost ||
+        typeof window.ChatPluginHost.getChatBarPlugins !== "function") {
+      chatBarPluginSettingsStatus.textContent = "Plugin chat-bar settings are unavailable.";
+      chatBarPluginSettingsStatus.classList.add("is-error");
+      chatBarPluginSettingsStatus.hidden = false;
+      return;
+    }
+
+    const plugins = window.ChatPluginHost.getChatBarPlugins();
+    if (plugins === null) {
+      chatBarPluginSettingsStatus.textContent = "Loading installed plugins...";
+      chatBarPluginSettingsStatus.hidden = false;
+      return;
+    }
+    if (plugins.length === 0) {
+      chatBarPluginSettingsStatus.textContent = "No installed plugins currently provide chat-bar icons.";
+      chatBarPluginSettingsStatus.hidden = false;
+      return;
+    }
+
+    plugins.forEach((plugin) => {
+      const label = document.createElement("label");
+      label.className = "setting-toggle device-setting-toggle";
+      const copy = document.createElement("span");
+      copy.className = "device-toggle-copy";
+      const name = document.createElement("span");
+      name.textContent = plugin.name;
+      const description = document.createElement("small");
+      description.textContent = "Show this icon when the plugin is enabled.";
+      const toggle = document.createElement("input");
+      toggle.type = "checkbox";
+      toggle.checked = plugin.showInChatBar;
+      toggle.setAttribute("aria-label", `Show ${plugin.name} in the chat bar`);
+      toggle.addEventListener("change", () => {
+        const showInChatBar = toggle.checked;
+        if (!window.ChatPluginHost.setChatBarPluginVisibility(plugin.id, showInChatBar)) {
+          toggle.checked = !showInChatBar;
+          chatBarPluginSettingsStatus.textContent =
+            "Could not save this setting. Check browser storage and try again.";
+          chatBarPluginSettingsStatus.classList.add("is-error");
+          chatBarPluginSettingsStatus.hidden = false;
+          return;
+        }
+
+        chatBarPluginSettingsStatus.textContent =
+          `${plugin.name} ${showInChatBar ? "will appear" : "will stay out"} of the chat bar when enabled.`;
+        chatBarPluginSettingsStatus.classList.remove("is-error");
+        chatBarPluginSettingsStatus.hidden = false;
+      });
+      copy.append(name, description);
+      label.append(copy, toggle);
+      chatBarPluginSettings.appendChild(label);
+    });
   }
 
   function renderAll() {
@@ -658,6 +1186,7 @@
     renderHistoryList();
     renderMessages();
     renderSettingsUI();
+    renderChatBarPluginSettings();
   }
 
   function setComposerFeedback(message, isError) {
@@ -1004,6 +1533,10 @@
     persist();
     renderHistoryList();
     renderMessages();
+    void showSystemNotification(
+      "Plugin reply ready",
+      "A plugin finished your request. Open Three-Cat Chat to view the reply."
+    );
   }
 
   async function sendMessage() {
@@ -1028,7 +1561,7 @@
     }
 
     if (targetPlugin && !targetPlugin.enabled) {
-      setComposerFeedback(`Enable ${targetPlugin.label} in Settings before using it.`, true);
+      setComposerFeedback(`Enable ${targetPlugin.label} in Manage plugins before using it.`, true);
       return;
     }
     if (targetPlugin && targetPlugin.pending) {
@@ -1155,6 +1688,7 @@
     if (window.ChatPluginHost) {
       window.ChatPluginHost.closePluginWorkspace();
     }
+    setMainWorkspaceView("chat");
     togglePluginPanel(false);
     toggleHistory(false);
     messageInput.focus();
@@ -1170,13 +1704,17 @@
     navPluginsBtn.focus();
   });
 
-  managePluginsBtn.addEventListener("click", openSettings);
-  pluginWorkspaceSettingsBtn.addEventListener("click", openSettings);
-  pluginWorkspaceNoticeSettingsBtn.addEventListener("click", openSettings);
+  managePluginsBtn.addEventListener("click", openPluginManager);
+  pluginWorkspaceManageBtn.addEventListener("click", openPluginManager);
   pluginBackToChatBtn.addEventListener("click", () => {
     if (window.ChatPluginHost) {
       window.ChatPluginHost.closePluginWorkspace();
     }
+    setMainWorkspaceView("chat");
+    messageInput.focus();
+  });
+  pluginManagerBackBtn.addEventListener("click", () => {
+    setMainWorkspaceView("chat");
     messageInput.focus();
   });
 
@@ -1185,14 +1723,31 @@
   });
 
   function openSettings() {
+    settingsReturnFocus = document.activeElement;
     renderSettingsUI();
+    renderChatBarPluginSettings();
     settingsModal.hidden = false;
+    void refreshPersistentStorageStatus();
     navSettingsBtn.setAttribute("aria-expanded", "true");
+    closeSettingsBtn.focus();
+  }
+
+  function openPluginManager() {
+    if (window.ChatPluginHost) {
+      window.ChatPluginHost.closePluginWorkspace();
+    }
+    setMainWorkspaceView("manager");
+    document.getElementById("pluginManagerWorkspaceTitle").focus();
   }
 
   function closeSettings() {
     settingsModal.hidden = true;
     navSettingsBtn.setAttribute("aria-expanded", "false");
+    const focusTarget = settingsReturnFocus && settingsReturnFocus.isConnected
+      ? settingsReturnFocus
+      : navSettingsBtn;
+    settingsReturnFocus = null;
+    focusTarget.focus();
   }
 
   navSettingsBtn.addEventListener("click", openSettings);
@@ -1200,6 +1755,28 @@
 
   settingsModal.addEventListener("click", (e) => {
     if (e.target === settingsModal) closeSettings();
+  });
+
+  settingsModal.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const focusableElements = Array.from(settingsModal.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
+      'textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+    )).filter((element) => !element.hidden && element.getClientRects().length > 0);
+    if (focusableElements.length === 0) {
+      e.preventDefault();
+      settingsModal.focus();
+      return;
+    }
+
+    const activeIndex = focusableElements.indexOf(document.activeElement);
+    if (e.shiftKey && activeIndex <= 0) {
+      e.preventDefault();
+      focusableElements[focusableElements.length - 1].focus();
+    } else if (!e.shiftKey && activeIndex === focusableElements.length - 1) {
+      e.preventDefault();
+      focusableElements[0].focus();
+    }
   });
 
   window.addEventListener("keydown", (e) => {
@@ -1240,6 +1817,62 @@
     persist();
     scheduleCanvasRender();
   });
+
+  installAppBtn.addEventListener("click", handleInstallRequest);
+
+  deviceNotificationsToggle.addEventListener("change", async () => {
+    if (!deviceNotificationsToggle.checked) {
+      state.settings.backgroundNotifications = false;
+      persist();
+      updateDeviceSettings();
+      return;
+    }
+
+    if (!window.isSecureContext || !("Notification" in window)) {
+      state.settings.backgroundNotifications = false;
+      persist();
+      updateDeviceSettings();
+      return;
+    }
+
+    try {
+      const permission = Notification.permission === "granted"
+        ? "granted"
+        : await Notification.requestPermission();
+      state.settings.backgroundNotifications = permission === "granted";
+      persist();
+      updateDeviceSettings();
+      if (permission !== "granted") {
+        setDeviceStatus(
+          deviceNotificationStatus,
+          permission === "denied"
+            ? "Notifications were blocked. Change this site's permission in browser settings to enable them."
+            : "Permission was not granted. You can enable alerts here later.",
+          permission === "denied"
+        );
+      }
+    } catch (error) {
+      state.settings.backgroundNotifications = false;
+      persist();
+      updateDeviceSettings();
+      setDeviceStatus(deviceNotificationStatus, `Could not request notification permission: ${error.message}`, true);
+    }
+  });
+
+  deviceWakeLockToggle.addEventListener("change", () => {
+    state.settings.keepScreenAwake = deviceWakeLockToggle.checked;
+    wakeLockFailure = "";
+    persist();
+    updateDeviceSettings();
+    if (state.settings.keepScreenAwake) {
+      void requestScreenWakeLock();
+    } else {
+      releaseScreenWakeLock();
+      updateDeviceSettings();
+    }
+  });
+
+  protectStorageBtn.addEventListener("click", requestPersistentStorage);
 
   resetSettingsBtn.addEventListener("click", () => {
     state.settings = { ...DEFAULT_SETTINGS };
@@ -1700,6 +2333,28 @@
     scheduleCanvasRender();
   });
 
+  window.addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+    updateInstallControl();
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    updateInstallControl();
+  });
+  window.addEventListener("online", updateConnectionStatus);
+  window.addEventListener("offline", updateConnectionStatus);
+  window.addEventListener("pageshow", updateInstallControl);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      releaseScreenWakeLock();
+    } else if (state.settings.keepScreenAwake) {
+      void requestScreenWakeLock();
+    }
+    updateDeviceSettings();
+  });
+  window.addEventListener("pagehide", releaseScreenWakeLock);
+
   reduceMotionQuery.addEventListener("change", scheduleCanvasRender);
   compactViewportQuery.addEventListener("change", (event) => {
     if (event.matches) {
@@ -1710,6 +2365,9 @@
 
   // Initialize
   renderAll();
+  if (chatStorageReadWarning) {
+    setComposerFeedback(chatStorageReadWarning, true);
+  }
   renderPluginPanelVisibility();
   scheduleCanvasRender();
 
@@ -1717,8 +2375,9 @@
     window.ChatPluginHost.initialize({
       listElement: document.getElementById("pluginManagerList"),
       statusElement: document.getElementById("pluginManagerStatus"),
-      reloadButton: document.getElementById("reloadPluginsBtn"),
-      importButton: document.getElementById("importPluginBtn"),
+      reloadButton: document.getElementById("pluginManagerReloadBtn"),
+      importButton: document.getElementById("pluginManagerImportBtn"),
+      importShortcutButton: document.getElementById("importPluginShortcutBtn"),
       importInput: document.getElementById("pluginFolderInput"),
       notificationRegion: document.getElementById("pluginToastRegion"),
       navigationElement: document.getElementById("pluginNavList"),
@@ -1727,15 +2386,17 @@
       workspaceStatusElement: document.getElementById("pluginWorkspaceStatus"),
       workspaceNoticeElement: document.getElementById("pluginWorkspaceNotice"),
       workspaceNoticeTextElement: document.getElementById("pluginWorkspaceNoticeText"),
-      workspaceNoticeSettingsButton: pluginWorkspaceNoticeSettingsBtn,
+      workspaceNoticeManageButton: pluginWorkspaceNoticeManageBtn,
       workspaceFrameHost: document.getElementById("pluginWorkspaceFrameHost"),
       chatBarElement: composerPluginButtons,
       messageInput,
       sendButton,
       composerStatusElement: composerPluginStatus,
+      onChatBarPluginsChanged: renderChatBarPluginSettings,
       onWorkspaceChange: setPluginWorkspaceView,
-      onOpenSettings: openSettings,
-      onChatBarResult: handlePluginChatBarResult
+      onManagePlugins: openPluginManager,
+      onChatBarResult: handlePluginChatBarResult,
+      onSystemNotification: showSystemNotification
     });
   } else {
     const pluginStatus = document.getElementById("pluginManagerStatus");
@@ -1754,18 +2415,30 @@
     }
   }
 
-  // Register the service worker only on a secure origin.
-  if ("serviceWorker" in navigator) {
-    const isSecureOrigin =
-      window.location.protocol === "https:" ||
-      window.location.hostname === "localhost" ||
-      window.location.hostname === "127.0.0.1";
-    if (isSecureOrigin) {
-      window.addEventListener("load", () => {
-        navigator.serviceWorker.register("sw.js").catch(() => {
-          // Ignore registration errors in preview contexts
-        });
-      });
-    }
+  // Service workers and installation require HTTPS or localhost; file mode still works without them.
+  if (isInstallableOrigin() && "serviceWorker" in navigator) {
+    window.addEventListener("load", async () => {
+      try {
+        serviceWorkerRegistration = await navigator.serviceWorker.register("./sw.js");
+        const worker = serviceWorkerRegistration.installing || serviceWorkerRegistration.waiting;
+        if (worker) {
+          worker.addEventListener("statechange", () => {
+            if (worker.state === "redundant" && !serviceWorkerRegistration.active) {
+              serviceWorkerFailure = "The service worker could not cache the app files. Check that all bundled assets are available.";
+            } else if (worker.state === "activated") {
+              serviceWorkerFailure = "";
+            }
+            updateOfflineStatus();
+          });
+        }
+        navigator.serviceWorker.addEventListener("controllerchange", updateOfflineStatus, { once: true });
+      } catch (error) {
+        serviceWorkerFailure = error.message || String(error);
+        console.error("Service worker registration failed:", error);
+      }
+      updateOfflineStatus();
+    }, { once: true });
+  } else {
+    updateOfflineStatus();
   }
 })();

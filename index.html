@@ -2,11 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#fbf5ee" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' data:; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data:; connect-src 'self'; frame-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'" />
   <title>Three-Cat Chat</title>
   <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="assets/app-icon-180.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -88,9 +89,18 @@
         <p class="plugin-nav-empty" role="status">Loading plugins...</p>
       </nav>
       <div class="plugin-panel-footer">
-        <button class="plugin-manage-btn" id="managePluginsBtn" type="button">Manage plugins</button>
+        <button class="plugin-manage-btn" id="managePluginsBtn" type="button" aria-controls="pluginManagerWorkspace">Manage plugins</button>
+        <button class="plugin-import-shortcut" id="importPluginShortcutBtn" type="button" title="Upload plugin folder" aria-label="Upload plugin folder">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 16V4" />
+            <path d="m7 9 5-5 5 5" />
+            <path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" />
+          </svg>
+        </button>
       </div>
     </aside>
+
+    <input id="pluginFolderInput" type="file" webkitdirectory directory multiple hidden aria-label="Choose a plugin folder" />
 
     <!-- Main Chat Stage -->
     <main class="chat-stage">
@@ -101,7 +111,7 @@
             <p id="pluginWorkspaceDescription"></p>
           </div>
           <div class="plugin-workspace-actions">
-            <button class="plugin-workspace-btn" id="pluginWorkspaceSettingsBtn" type="button">Plugin settings</button>
+            <button class="plugin-workspace-btn" id="pluginWorkspaceManageBtn" type="button">Manage plugins</button>
             <button class="plugin-workspace-btn is-primary" id="pluginBackToChatBtn" type="button">Back to chat</button>
           </div>
         </header>
@@ -109,9 +119,34 @@
           <p class="plugin-workspace-status" id="pluginWorkspaceStatus" role="status" aria-live="polite"></p>
           <div class="plugin-workspace-notice" id="pluginWorkspaceNotice" hidden>
             <p id="pluginWorkspaceNoticeText"></p>
-            <button class="plugin-workspace-btn" id="pluginWorkspaceNoticeSettingsBtn" type="button">Open Settings</button>
+            <button class="plugin-workspace-btn" id="pluginWorkspaceNoticeManageBtn" type="button">Manage plugin</button>
           </div>
           <div class="plugin-workspace-frame-host" id="pluginWorkspaceFrameHost"></div>
+        </div>
+      </section>
+      <section class="plugin-manager-workspace plugin-workspace" id="pluginManagerWorkspace" aria-labelledby="pluginManagerWorkspaceTitle" hidden>
+        <header class="plugin-workspace-header">
+          <div class="plugin-workspace-heading">
+            <h1 id="pluginManagerWorkspaceTitle" tabindex="-1">Manage plugins</h1>
+            <p>Review permissions, control enabled plugins, and manage imported packages.</p>
+          </div>
+          <div class="plugin-workspace-actions">
+            <button class="plugin-workspace-btn" id="pluginManagerImportBtn" type="button">Import folder</button>
+            <button class="plugin-workspace-btn" id="pluginManagerReloadBtn" type="button">Reload</button>
+            <button class="plugin-workspace-btn is-primary" id="pluginManagerBackBtn" type="button">Back to chat</button>
+          </div>
+        </header>
+        <div class="plugin-manager-page-content">
+          <section class="plugin-manager" aria-labelledby="pluginManagerTitle">
+            <div class="plugin-manager-header">
+              <div>
+                <h3 id="pluginManagerTitle">Installed plugins</h3>
+                <p class="plugin-manager-description">Enable or disable plugins and review requested permissions. Imported plugins can be removed; bundled plugins stay with the app.</p>
+              </div>
+            </div>
+            <p class="plugin-manager-status" id="pluginManagerStatus" role="status" aria-live="polite">Loading plugin registry...</p>
+            <div class="plugin-manager-list" id="pluginManagerList"></div>
+          </section>
         </div>
       </section>
       <section class="chat-content" id="chatContent">
@@ -224,21 +259,59 @@
           <input type="checkbox" id="showTrailsToggle" checked />
         </label>
 
-        <section class="plugin-manager" aria-labelledby="pluginManagerTitle">
-          <div class="plugin-manager-header">
-            <div>
-              <h3 id="pluginManagerTitle">Plugins</h3>
-              <p class="plugin-manager-description">Choose a plugin folder with manifest.json and index.html. Only import code you trust; review permissions before enabling.</p>
-            </div>
-            <div class="plugin-manager-actions">
-              <input id="pluginFolderInput" type="file" webkitdirectory directory multiple hidden aria-label="Choose a plugin folder" />
-              <button type="button" class="plugin-reload-btn" id="importPluginBtn">Import folder</button>
-              <button type="button" class="plugin-reload-btn" id="reloadPluginsBtn">Reload</button>
-            </div>
+        <section class="device-capabilities" aria-labelledby="chatBarPluginSettingsTitle">
+          <div class="device-capabilities-heading">
+            <h3 id="chatBarPluginSettingsTitle">Chat-bar icons</h3>
+            <p>Choose which enabled plugins show an icon beside the message field. This does not disable a plugin.</p>
           </div>
-          <p class="plugin-manager-status" id="pluginManagerStatus" role="status" aria-live="polite">Loading plugin registry...</p>
-          <div class="plugin-manager-list" id="pluginManagerList"></div>
+          <p class="device-capability-status" id="chatBarPluginSettingsStatus" role="status" aria-live="polite" hidden></p>
+          <div class="chat-bar-plugin-settings" id="chatBarPluginSettings" role="group" aria-label="Plugin chat-bar shortcuts"></div>
         </section>
+
+        <section class="device-capabilities" aria-labelledby="deviceCapabilitiesTitle">
+          <div class="device-capabilities-heading">
+            <h3 id="deviceCapabilitiesTitle">App &amp; device</h3>
+            <p>Install for standalone use, manage device access, and protect app and plugin data.</p>
+          </div>
+          <div class="device-control">
+            <div>
+              <span class="device-control-title">Install this app</span>
+              <p class="device-control-description">Available on supported browsers when this app is served securely.</p>
+            </div>
+            <button type="button" class="plugin-reload-btn" id="installAppBtn">Install instructions</button>
+          </div>
+          <p class="device-capability-status" id="deviceInstallStatus" role="status" aria-live="polite"></p>
+
+          <label class="setting-toggle device-setting-toggle">
+            <span class="device-toggle-copy">
+              <span>Background plugin notifications</span>
+              <small>Ask browser permission only when enabled. Alerts work while this app is still running.</small>
+            </span>
+            <input type="checkbox" id="deviceNotificationsToggle" />
+          </label>
+          <p class="device-capability-status" id="deviceNotificationStatus" role="status" aria-live="polite"></p>
+
+          <label class="setting-toggle device-setting-toggle">
+            <span class="device-toggle-copy">
+              <span>Keep screen awake while app is visible</span>
+              <small>Browsers release this lock in the background and may suspend closed apps.</small>
+            </span>
+            <input type="checkbox" id="deviceWakeLockToggle" />
+          </label>
+          <p class="device-capability-status" id="deviceWakeLockStatus" role="status" aria-live="polite"></p>
+
+          <div class="device-control">
+            <div>
+              <span class="device-control-title">Protect app and plugin data</span>
+              <p class="device-control-description">Ask the browser to reduce automatic cleanup of chats, plugin folders, registry, and offline files.</p>
+            </div>
+            <button type="button" class="plugin-reload-btn" id="protectStorageBtn">Protect data</button>
+          </div>
+          <p class="device-capability-status" id="deviceStorageStatus" role="status" aria-live="polite"></p>
+          <p class="device-capability-status" id="deviceConnectionStatus" role="status" aria-live="polite"></p>
+          <p class="device-capability-status" id="deviceOfflineStatus" role="status" aria-live="polite"></p>
+        </section>
+
       </div>
 
       <div class="modal-footer">
