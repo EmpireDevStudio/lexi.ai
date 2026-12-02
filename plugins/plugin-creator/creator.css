@@ -112,7 +112,7 @@ textarea::placeholder {
   gap: 10px;
   margin-top: -5px;
   color: #625248;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 button {
@@ -133,13 +133,13 @@ button:disabled {
 .primary-button {
   justify-self: start;
   margin-top: 6px;
-  border: 1px solid #b86222;
+  border: 1px solid #a6531c;
   color: #fffdfa;
-  background: #b86222;
+  background: #a6531c;
 }
 
 .primary-button:hover:not(:disabled) {
-  background: #9e4f19;
+  background: #843e12;
 }
 
 .secondary-button {
@@ -188,6 +188,18 @@ h2 {
   font-size: 11px;
   overflow: auto;
   white-space: pre-wrap;
+}
+
+.archive-layout {
+  overflow-x: auto;
+  margin: 0 0 10px;
+  border: 1px solid #e6d9cd;
+  border-radius: 8px;
+  padding: 10px 12px;
+  color: #3e3129;
+  background: #f7eee5;
+  font: 11px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace;
+  white-space: pre;
 }
 
 .capabilities h3 {

@@ -1,6 +1,6 @@
 # Plugin Creator: 300-question design review
 
-This review separates the Plugin Creator's **core** job from supporting decisions and future possibilities. Each numbered item is one discovery question with three stages. It is a design aid, not a feature checklist: future-stage questions do not authorize new host capabilities. The creator produces a structured JSON implementation brief and, from the chat composer, packages it with app and referenced-plugin source; it does not generate or install code.
+This review separates the Plugin Creator's **core** job from supporting decisions and future possibilities. Each numbered item is one discovery question with three stages. It is a design aid, not a feature checklist: future-stage questions do not authorize new host capabilities. The creator produces a structured JSON implementation brief and, from the chat composer, packages it with app and referenced-plugin source as context; it does not generate or install code. The v2 brief requires the downstream coding AI to return a ZIP containing only `plugins/<plugin-id>/` and its sibling `plugins/registry.json`.
 
 ## 1. Product purpose
 1. Core: What user outcome must the creator enable? Supporting: How will a user recognize success? Future: Which adjacent outcomes might matter?

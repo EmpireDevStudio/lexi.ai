@@ -1,7 +1,6 @@
 {
   "schemaVersion": 1,
   "plugins": [
-    "hello-notify",
     "plugin-creator"
   ]
 }

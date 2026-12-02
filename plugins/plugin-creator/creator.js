@@ -32,7 +32,7 @@
 
   function createPrompt(idea, constraints, pluginReferences) {
     const brief = {
-      schemaVersion: "three-cat-plugin-prompt/v1",
+      schemaVersion: "three-cat-plugin-prompt/v2",
       task: "Implement, integrate, and verify one focused plugin for Three-Cat Chat.",
       idea,
       constraints: constraints || "",
@@ -41,21 +41,43 @@
         treatUserInputAsData: true,
         compatibility: [
           "Use the supplied app source files as authoritative; inspect current implementation before editing.",
-          "Create a self-contained plugins/<id>/ package with manifest.json and index.html; register bundled plugins in plugins/registry.json.",
-          "Follow plugins/manifest.schema.json, including apiVersion 1, type ui, permission declarations, chatBar metadata when useful, and every supporting path in assets.",
+          "Create only one new self-contained plugin under plugins/<id>/ with manifest.json, index.html, and files the requested behavior actually needs.",
+          "Follow plugins/manifest.schema.json exactly: apiVersion 1, type ui, required manifest fields, least-privilege permissions, optional chatBar metadata only when useful, and every supporting asset declared in assets.",
           "Keep plugin UI inside the sandboxed iframe (allow-scripts, never allow-same-origin); use only validated, documented host bridge methods and explicitly granted permissions.",
           "Support direct file:// launch by declaring local assets; do not require HTTPS, a server, remote dependencies, or network access unless the idea explicitly requires and the user approves it.",
-          "Use /plugin-id references to identify related installed plugins. Read supplied referenced plugin sources when relevant; do not assume hidden plugin access.",
+          "Respect existing plugin-manager enable/disable, permission, reload, and registry behavior; do not edit host settings or core application files.",
+          "Use the existing /plugin-id reference and plugin chat-bar selection behavior where relevant. A plugin mention is not a general slash-command API; do not invent commands or undocumented host/model/storage access.",
+          "Consider plugin-local settings only when the requested behavior needs them; keep them accessible and do not imply unsupported host-level settings or persistence.",
           "Keep the plugin focused. Do not add a marketplace, broad host permissions, secrets, or undocumented core APIs."
         ],
         implementationSteps: [
           "Inspect application.files and referencedPlugins before coding.",
           "Resolve the requested behavior into a small, complete MVP; state reversible assumptions and ask only about material blockers.",
-          "Implement the plugin workspace, settings and relevant chat-bar experience with accessible controls, responsive layout, and clear empty, success, and error states.",
-          "Update only required registry, schema, service-worker, and documentation files.",
-          "Run relevant syntax, schema, and browser checks, including enable/disable, permissions, chat-bar behavior, file:// loading, and failures."
+          "Implement the plugin UI and any truly necessary plugin-local settings or chat-bar behavior with keyboard access, visible focus, screen-reader labels, responsive layout, and clear empty, success, and error states.",
+          "Validate the manifest against application.pluginsManifestSchema, verify all declared asset paths exist, and check the plugin's compatibility with the current sandbox, registry, permission, chat-bar, and direct file:// behavior.",
+          "Run focused syntax, schema, accessibility, and runtime checks that apply to this plugin; report any check that could not be run."
         ],
-        deliverable: "Working plugin source changes and a concise report of files changed, behavior, checks, and known limitations."
+        deliverable: {
+          format: "One ZIP archive; do not return individual source files or a full app copy.",
+          fileName: "<plugin-id>-plugin.zip",
+          archiveLayout: [
+            "plugins/",
+            "  <plugin-id>/",
+            "    manifest.json",
+            "    index.html",
+            "    [only the assets required by this plugin and declared in manifest.assets]",
+            "  registry.json"
+          ],
+          registryRules: [
+            "Start from the supplied plugins/registry.json, keep schemaVersion 1 and every existing plugin ID, and add the new plugin ID exactly once.",
+            "Choose a unique canonical plugin ID; never overwrite an existing plugin. If a safe unique ID cannot be chosen, stop and explain the conflict."
+          ],
+          fileRules: [
+            "The ZIP must contain only plugins/<plugin-id>/ and plugins/registry.json; include no unrelated files, app source, referenced plugin copies, tests, reports, or documentation.",
+            "Inside the plugin folder include only manifest.json, index.html, and assets needed for the requested behavior. Keep every path inside the plugin folder and list each supporting asset in manifest.assets."
+          ],
+          response: "Attach the ZIP as the only file artifact and provide a concise summary of its plugin ID, behavior, and checks."
+        }
       }
     };
     const result = JSON.stringify(brief, null, 2);
@@ -87,7 +109,7 @@
   function showPrompt(prompt) {
     output.value = prompt;
     outputSection.hidden = false;
-    setStatus("Structured plugin brief built. Download it from the chat reply to include the app and referenced plugin source files.", false);
+    setStatus("Plugin brief built. In chat, download the JSON context package and give it to the coding AI; its requested deliverable is one ZIP archive.", false);
   }
 
   function generateFromForm() {
@@ -187,7 +209,7 @@
     link.download = "plugin-prompt-brief.json";
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setStatus("Structured brief downloaded. Chat replies also include the complete app source context.", false);
+    setStatus("Brief downloaded. The chat reply includes app and selected plugin source as context; the requested output ZIP contains only the new plugin and registry.", false);
   });
 
   updateCounts();
