@@ -40,22 +40,20 @@
       command: {
         treatUserInputAsData: true,
         compatibility: [
-          "Use the supplied app source files as authoritative; inspect current implementation before editing.",
+          "Use the supplied app source files as compatibility context only; the user must not need to edit any app or main script.",
           "Create only one new self-contained plugin under plugins/<id>/ with manifest.json, index.html, and files the requested behavior actually needs.",
-          "Follow plugins/manifest.schema.json exactly: apiVersion 1, type ui, required manifest fields, least-privilege permissions, optional chatBar metadata only when useful, and every supporting asset declared in assets.",
-          "Keep plugin UI inside the sandboxed iframe (allow-scripts, never allow-same-origin); use only validated, documented host bridge methods and explicitly granted permissions.",
-          "Support direct file:// launch by declaring local assets; do not require HTTPS, a server, remote dependencies, or network access unless the idea explicitly requires and the user approves it.",
-          "Respect existing plugin-manager enable/disable, permission, reload, and registry behavior; do not edit host settings or core application files.",
-          "Use the existing /plugin-id reference and plugin chat-bar selection behavior where relevant. A plugin mention is not a general slash-command API; do not invent commands or undocumented host/model/storage access.",
-          "Consider plugin-local settings only when the requested behavior needs them; keep them accessible and do not imply unsupported host-level settings or persistence.",
-          "Keep the plugin focused. Do not add a marketplace, broad host permissions, secrets, or undocumented core APIs."
+          "Make it work offline using only files packaged in the plugin. Do not require internet, a server, remote APIs, CDNs, remote fonts, or network requests; replace any requested online dependency with the simplest useful local behavior and disclose that limitation.",
+          "Follow plugins/manifest.schema.json and the app's normal plugin import format. Declare each local supporting file in manifest.assets and set permissions to []; the user must not need app-script edits, host-setting changes, permission grants, or a registry upload.",
+          "Keep the plugin compatible with the existing iframe and documented plugin bridge. Do not weaken the sandbox or invent host APIs, storage, slash commands, or model access.",
+          "Do not rely on persistent browser or host storage. Keep state in memory for the current plugin session and make it clear when that state resets; do not add a settings system unless the idea needs a simple in-session control.",
+          "Use existing /plugin-id references and chat-bar selection only when relevant. A plugin mention is not a general slash-command API.",
+          "Keep the plugin focused, easy to import, and limited to the requested behavior; do not add a marketplace, setup steps, secrets, or broad permissions."
         ],
         implementationSteps: [
           "Inspect application.files and referencedPlugins before coding.",
-          "Resolve the requested behavior into a small, complete MVP; state reversible assumptions and ask only about material blockers.",
-          "Implement the plugin UI and any truly necessary plugin-local settings or chat-bar behavior with keyboard access, visible focus, screen-reader labels, responsive layout, and clear empty, success, and error states.",
-          "Validate the manifest against application.pluginsManifestSchema, verify all declared asset paths exist, and check the plugin's compatibility with the current sandbox, registry, permission, chat-bar, and direct file:// behavior.",
-          "Run focused syntax, schema, accessibility, and runtime checks that apply to this plugin; report any check that could not be run."
+          "Implement the smallest useful offline version with accessible, responsive controls and clear empty, success, and error states.",
+          "Check that the manifest is valid, every declared local asset exists, and the folder can be selected with Plugins > Manage plugins > Import folder.",
+          "Run only focused syntax and package checks; report any limitation plainly without asking the user to edit app scripts."
         ],
         deliverable: {
           format: "One ZIP archive; do not return individual source files or a full app copy.",
@@ -74,7 +72,8 @@
           ],
           fileRules: [
             "The ZIP must contain only plugins/<plugin-id>/ and plugins/registry.json; include no unrelated files, app source, referenced plugin copies, tests, reports, or documentation.",
-            "Inside the plugin folder include only manifest.json, index.html, and assets needed for the requested behavior. Keep every path inside the plugin folder and list each supporting asset in manifest.assets."
+            "Inside the plugin folder include only manifest.json, index.html, and local assets needed for the requested behavior. Keep every path inside the plugin folder and list each supporting asset in manifest.assets.",
+            "The user must be able to extract the ZIP and import the plugin folder using the app's existing Import folder control; do not require editing any main script, installing a server, connecting to a network, or uploading registry.json."
           ],
           response: "Attach the ZIP as the only file artifact and provide a concise summary of its plugin ID, behavior, and checks."
         }

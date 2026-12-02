@@ -19,7 +19,7 @@
       </div>
       <div>
         <h1>Plugin Creator</h1>
-        <p>Turn an idea into a compatibility-aware brief that tells the coding AI exactly what to ship.</p>
+        <p>Get a brief for a self-contained, offline plugin—no server or app-script edits needed.</p>
       </div>
     </header>
 
@@ -53,6 +53,7 @@
     │   ├── index.html
     │   └── only-required-assets
     └── registry.json</pre>
+      <p class="archive-help">To install: extract the ZIP, open Plugins → Manage plugins → Import folder, select the plugin folder, then enable it. No registry upload or app-script edits needed.</p>
       <textarea id="promptOutput" class="prompt-output" readonly aria-label="Generated plugin build prompt"></textarea>
     </section>
 
@@ -61,11 +62,11 @@
       <ul>
         <li>A concise implementation command, your plugin idea, constraints, and /plugin-id references.</li>
         <li>The chat download adds current app source, selected plugin source, and attached files as implementation context.</li>
-        <li>The requested AI deliverable is only a ZIP containing the new plugin folder and a sibling, updated registry.json.</li>
+        <li>The requested AI deliverable is one ZIP containing only the plugin folder and updated registry; the plugin works offline without changing app scripts.</li>
       </ul>
       <h3>Chat-bar abilities</h3>
       <p>Select the sparkle icon or mention /plugin-creator in a message, attach any supporting files, and send. The app replies with a downloadable plugin-prompt.json. Reference other installed plugins with /plugin-id to include their source as context.</p>
-      <p class="scope-note">This tool packages a local implementation brief and source context. It does not call an AI service, create the ZIP, or install a plugin. The ZIP is created by the coding AI that consumes the brief; attached files and app source remain in this browser.</p>
+      <p class="scope-note">This tool packages a local implementation brief and source context. It does not call an AI service, create the ZIP, or install a plugin. Generated plugins use no network and keep temporary state only for the current run; that state resets when the plugin reloads.</p>
     </section>
 
     <p id="creatorStatus" class="creator-status" role="status" aria-live="polite"></p>
