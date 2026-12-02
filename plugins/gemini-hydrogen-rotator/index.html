@@ -25,7 +25,7 @@
 
     <section class="disclosure-banner" aria-label="Privacy and billing notice">
       <p>
-        <strong>Session-only keys &amp; provider notice:</strong> API keys and rotation counts stay in JavaScript memory only and reset when this plugin reloads or is disabled. Submitted prompts are sent to Google (<code>generativelanguage.googleapis.com</code>) via the host bridge and may incur API charges.
+        <strong>Session-only keys &amp; provider notice:</strong> API keys and rotation counts stay in JavaScript memory only and reset when this plugin reloads or is disabled. Prompts and selected files go to Google (<code>generativelanguage.googleapis.com</code>) through the host bridge and may incur API charges. Uploaded text files are deleted after the request when possible; Google automatically expires them within 48 hours if cleanup fails.
       </p>
     </section>
 
@@ -143,7 +143,8 @@
       <h2 id="limitsHeading">Chat-bar &amp; runtime notes</h2>
       <ul>
         <li>When <strong>Gemini</strong> is selected in the composer (or mentioned as <code>/gemini-hydrogen-rotator</code>), your current message is routed through the next key in rotation using the chosen chat model.</li>
-        <li>Chat-bar requests receive only the current composer message—never prior chat history or file attachments.</li>
+        <li>Attach text or JSON files to the composer and select <strong>Gemini</strong>. Small files are included as prompt text; larger files are uploaded to Google Files API and referenced in the request. Uploaded files are deleted after generation when possible, and Google expires them within 48 hours if cleanup fails. PDF and supported image files are sent inline; model support may vary. You can also send an existing attachment using its <strong>Use with selected plugin</strong> action.</li>
+        <li>Files are limited to 5 MiB each and 12 MiB total, with up to 5 files per request. Other file types are rejected with an explanation. This plugin receives only current message attachments or files you explicitly hand off—not prior chat history.</li>
         <li>Text-to-speech, Live, embedding, decision, image, and agent models appear for reference but need separate API workflows and cannot be selected for text chat here.</li>
         <li>Requests run one at a time through the host bridge; responses are non-streaming text.</li>
       </ul>

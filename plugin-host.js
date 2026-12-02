@@ -26,6 +26,9 @@
     const MAX_GOOGLE_INLINE_ATTACHMENT_COUNT = 10;
     const MAX_GOOGLE_INLINE_ATTACHMENT_SIZE = 5 * 1024 * 1024;
     const MAX_GOOGLE_INLINE_ATTACHMENT_BYTES = 12 * 1024 * 1024;
+    const MAX_GOOGLE_FILE_UPLOAD_COUNT = 5;
+    const MAX_GOOGLE_FILE_UPLOAD_SIZE = 5 * 1024 * 1024;
+    const MAX_GOOGLE_FILE_UPLOAD_BYTES = 12 * 1024 * 1024;
     const MAX_GOOGLE_RESPONSE_SIZE = 1024 * 1024;
     const IMPORT_DATABASE_NAME = "three-cat-chat-plugin-imports";
     const IMPORT_DATABASE_VERSION = 2;
@@ -40,7 +43,7 @@
     const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
     const SUPPORTED_PERMISSIONS = {
         notifications: "Show short in-app notifications.",
-        "google-ai-studio": "Send plugin prompts to Google's Gemini API. Requires your own API key; usage may incur charges.",
+        "google-ai-studio": "Send plugin prompts and attached files to Google's Gemini API using your own API key; text-file uploads are temporary and usage may incur charges.",
         "conversation-context": "Share up to 100 recent messages (100,000 text characters) and 10 files (5 MiB each, 12 MiB total) from the active chat with this plugin for chat-bar requests. It may send this data to services allowed by its other permissions.",
         network: "Connect to exact HTTPS origins approved for this plugin. Browser CORS rules still apply."
     };
@@ -302,6 +305,7 @@
             enabled: preferences.enabled,
             contextGranted: preferences.grants.includes("conversation-context"),
             acceptsFiles: record.manifest.chatBar.acceptsFiles === true,
+            acceptsComposerFiles: record.manifest.chatBar.acceptsComposerFiles === true,
             modelId: getSelectedModel(record) ? getSelectedModel(record).id : "",
             ready: Boolean(instance && instance.ready),
             pending: Boolean(instance && instance.pendingChatBarRequestId),
@@ -486,14 +490,19 @@
             button.type = "button";
             button.className = "composer-plugin-btn";
             button.dataset.pluginId = record.id;
-            button.title = `Use ${config.label} in the chat bar`;
+            button.title = config.acceptsComposerFiles === true
+                ? `Use ${config.label}; attached composer files will be sent to this plugin`
+                : `Use ${config.label} in the chat bar`;
             button.setAttribute("aria-label", `Use ${config.label}`);
             button.setAttribute("aria-pressed", "false");
             button.appendChild(createChatBarIcon(config.icon));
             button.addEventListener("click", () => {
                 const nextId = activeChatBarPluginId === record.id ? "" : record.id;
                 const status = nextId
-                    ? `${config.label} selected. Enter an idea and press Send.`
+                    ? `${config.label} selected. Enter an idea and press Send.` +
+                        (config.acceptsComposerFiles === true
+                            ? " Files attached to this message will be sent to the plugin."
+                            : "")
                     : "";
                 setChatBarMode(nextId, status, false, true);
             });
@@ -939,7 +948,8 @@
         if (manifest.chatBar !== undefined) {
             const chatBar = manifest.chatBar;
             const chatBarKeys = new Set([
-                "enabled", "label", "icon", "placeholder", "acceptsFiles", "models"
+                "enabled", "label", "icon", "placeholder", "acceptsFiles",
+                "acceptsComposerFiles", "models"
             ]);
             if (!isRecord(chatBar) || Object.keys(chatBar).some((key) => !chatBarKeys.has(key)) ||
                 typeof chatBar.enabled !== "boolean" ||
@@ -947,7 +957,9 @@
                 !Object.prototype.hasOwnProperty.call(CHATBAR_ICON_PATHS, chatBar.icon) ||
                 typeof chatBar.placeholder !== "string" ||
                 chatBar.placeholder.length < 1 || chatBar.placeholder.length > 120 ||
-                (chatBar.acceptsFiles !== undefined && typeof chatBar.acceptsFiles !== "boolean")) {
+                (chatBar.acceptsFiles !== undefined && typeof chatBar.acceptsFiles !== "boolean") ||
+                (chatBar.acceptsComposerFiles !== undefined &&
+                    typeof chatBar.acceptsComposerFiles !== "boolean")) {
                 throw new Error("The manifest contains invalid chat-bar metadata.");
             }
             if (chatBar.models !== undefined) {
@@ -2270,13 +2282,37 @@
         }
 
         let selectedFiles;
+        const selectedFileInput = context && context.selectedFiles;
+        const acceptsComposerFiles = record.manifest.chatBar.acceptsComposerFiles === true;
+        let composerFiles = [];
+        if (acceptsComposerFiles && Array.isArray(context && context.attachments)) {
+            composerFiles = context.attachments.map((file) => {
+                if (!(file instanceof Blob) || typeof file.name !== "string") return file;
+                return {
+                    name: file.name,
+                    mimeType: file.type || "application/octet-stream",
+                    size: file.size,
+                    blob: file
+                };
+            });
+        }
+        let selectedFileSource = selectedFileInput;
+        if (composerFiles.length > 0) {
+            if (selectedFileSource === undefined) {
+                selectedFileSource = [];
+            }
+            if (Array.isArray(selectedFileSource)) {
+                selectedFileSource = selectedFileSource.concat(composerFiles);
+            }
+        }
         try {
-            selectedFiles = validateSelectedPluginFiles(context && context.selectedFiles);
+            selectedFiles = validateSelectedPluginFiles(selectedFileSource);
         } catch (error) {
             setComposerStatus(error.message, true);
             return "handled";
         }
-        if (selectedFiles.length > 0 && record.manifest.chatBar.acceptsFiles !== true) {
+        if (Array.isArray(selectedFileInput) && selectedFileInput.length > 0 &&
+            record.manifest.chatBar.acceptsFiles !== true) {
             setComposerStatus(
                 `${record.manifest.chatBar.label} does not accept selected files. Update the plugin manifest to enable file input.`,
                 true
@@ -2295,7 +2331,7 @@
                 return true;
             }
         }
-        if (!input.trim() && !(conversationContext &&
+        if (!input.trim() && selectedFiles.length === 0 && !(conversationContext &&
             (conversationContext.attachments.length > 0 ||
                 conversationContext.messages.some((message) => message.attachments.length > 0)))) {
             setComposerStatus("Enter a message or attach a file before sending it to the plugin.", true);
@@ -2950,7 +2986,7 @@
     function validateGoogleAiStudioParams(params) {
         const allowedKeys = new Set([
             "apiKey", "model", "prompt", "systemInstruction", "temperature", "maxOutputTokens",
-            "attachments"
+            "attachments", "uploadedFiles"
         ]);
         if (!isRecord(params) || Object.keys(params).some((key) => !allowedKeys.has(key))) {
             throw new Error("Google AI Studio request has an invalid shape.");
@@ -3023,7 +3059,176 @@
             return { mimeType: attachment.mimeType, data: attachment.data };
         });
 
-        return { apiKey, model, prompt, systemInstruction, temperature, maxOutputTokens, attachments };
+        const rawUploadedFiles = params.uploadedFiles === undefined ? [] : params.uploadedFiles;
+        if (!Array.isArray(rawUploadedFiles) || rawUploadedFiles.length > MAX_GOOGLE_FILE_UPLOAD_COUNT) {
+            throw new Error(`Upload no more than ${MAX_GOOGLE_FILE_UPLOAD_COUNT} text files.`);
+        }
+        let uploadedFileBytes = 0;
+        const uploadedFiles = rawUploadedFiles.map((file) => {
+            if (!isRecord(file) ||
+                Object.keys(file).some((key) => !["name", "mimeType", "size", "blob"].includes(key)) ||
+                typeof file.name !== "string" || file.name.length < 1 ||
+                file.name.length > MAX_PLUGIN_FILE_NAME_LENGTH ||
+                /[\\/\u0000-\u001f\u007f]/.test(file.name) ||
+                file.mimeType !== "text/plain" ||
+                !(file.blob instanceof Blob) ||
+                !Number.isInteger(file.size) || file.size !== file.blob.size ||
+                file.size < 1 || file.size > MAX_GOOGLE_FILE_UPLOAD_SIZE) {
+                throw new Error("An uploaded Google file must be a named text file no larger than 5 MiB.");
+            }
+            uploadedFileBytes += file.size;
+            if (uploadedFileBytes > MAX_GOOGLE_FILE_UPLOAD_BYTES) {
+                throw new Error("Uploaded Google files must total no more than 12 MiB.");
+            }
+            return {
+                name: file.name,
+                mimeType: file.mimeType,
+                size: file.size,
+                blob: file.blob
+            };
+        });
+        if (uploadedFileBytes + attachmentBytes > MAX_GOOGLE_INLINE_ATTACHMENT_BYTES) {
+            throw new Error("All Google attachments must total no more than 12 MiB.");
+        }
+
+        return {
+            apiKey,
+            model,
+            prompt,
+            systemInstruction,
+            temperature,
+            maxOutputTokens,
+            attachments,
+            uploadedFiles
+        };
+    }
+
+    async function readGoogleApiResponse(response, apiKey, action) {
+        const responseText = await response.text();
+        if (responseText.length > MAX_GOOGLE_RESPONSE_SIZE) {
+            throw new Error(`Google AI Studio returned an unexpectedly large ${action} response.`);
+        }
+
+        let responseBody;
+        try {
+            responseBody = responseText ? JSON.parse(responseText) : {};
+        } catch {
+            throw new Error(`Google AI Studio returned an invalid ${action} response (HTTP ${response.status}).`);
+        }
+        if (!response.ok) {
+            const detail = isRecord(responseBody) && isRecord(responseBody.error) &&
+                typeof responseBody.error.message === "string"
+                ? responseBody.error.message.split(apiKey).join("[redacted]").slice(0, 400)
+                : "Check the API key, model ID, and Google AI Studio quota.";
+            throw new Error(`Google AI Studio ${action} failed (HTTP ${response.status}): ${detail}`);
+        }
+        return responseBody;
+    }
+
+    async function uploadGoogleAiStudioFile(apiKey, file, signal) {
+        const uploadEndpoint = new URL("https://generativelanguage.googleapis.com/upload/v1beta/files");
+        const startResponse = await fetch(uploadEndpoint.href, {
+            method: "POST",
+            mode: "cors",
+            credentials: "omit",
+            cache: "no-store",
+            redirect: "error",
+            referrerPolicy: "no-referrer",
+            headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": apiKey,
+                "X-Goog-Upload-Protocol": "resumable",
+                "X-Goog-Upload-Command": "start",
+                "X-Goog-Upload-Header-Content-Length": String(file.size),
+                "X-Goog-Upload-Header-Content-Type": file.mimeType
+            },
+            body: JSON.stringify({ file: { display_name: file.name } }),
+            signal
+        });
+        await readGoogleApiResponse(startResponse, apiKey, "file upload setup");
+
+        const uploadUrlValue = startResponse.headers.get("x-goog-upload-url");
+        let uploadUrl;
+        try {
+            uploadUrl = new URL(uploadUrlValue);
+        } catch {
+            throw new Error("Google AI Studio did not provide a valid resumable upload URL.");
+        }
+        if (uploadUrl.protocol !== "https:" ||
+            uploadUrl.origin !== "https://generativelanguage.googleapis.com" ||
+            !uploadUrl.pathname.startsWith("/upload/v1beta/files") ||
+            uploadUrl.username || uploadUrl.password || uploadUrl.hash) {
+            throw new Error("Google AI Studio returned an unexpected file upload URL.");
+        }
+
+        const uploadResponse = await fetch(uploadUrl.href, {
+            method: "POST",
+            mode: "cors",
+            credentials: "omit",
+            cache: "no-store",
+            redirect: "error",
+            referrerPolicy: "no-referrer",
+            headers: {
+                "X-Goog-Upload-Offset": "0",
+                "X-Goog-Upload-Command": "upload, finalize"
+            },
+            body: file.blob.slice(0, file.blob.size, file.mimeType),
+            signal
+        });
+        const uploadBody = await readGoogleApiResponse(uploadResponse, apiKey, "file upload");
+        const uploaded = isRecord(uploadBody) && isRecord(uploadBody.file) ? uploadBody.file : null;
+        const name = uploaded && typeof uploaded.name === "string" ? uploaded.name : "";
+        const fileUri = uploaded && typeof uploaded.uri === "string" ? uploaded.uri : "";
+        const mimeType = uploaded && typeof uploaded.mimeType === "string" ? uploaded.mimeType : "";
+        const uploadedFile = /^files\/[A-Za-z0-9_-]+$/.test(name) && mimeType
+            ? { name, uri: fileUri, mimeType }
+            : null;
+        if (!uploadedFile) {
+            throw new Error("Google AI Studio returned incomplete file upload details.");
+        }
+
+        try {
+            const parsedFileUri = new URL(fileUri);
+            if (parsedFileUri.protocol !== "https:" ||
+                parsedFileUri.origin !== "https://generativelanguage.googleapis.com" ||
+                parsedFileUri.pathname !== `/v1beta/${name}` ||
+                parsedFileUri.username || parsedFileUri.password || parsedFileUri.search || parsedFileUri.hash) {
+                throw new Error("Google AI Studio returned an unexpected uploaded file reference.");
+            }
+        } catch (error) {
+            error.uploadedFile = uploadedFile;
+            throw error;
+        }
+
+        return uploadedFile;
+    }
+
+    async function deleteGoogleAiStudioFile(apiKey, file) {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 15000);
+        try {
+            const endpoint = new URL(
+                `https://generativelanguage.googleapis.com/v1beta/${file.name}`
+            );
+            const response = await fetch(endpoint.href, {
+                method: "DELETE",
+                mode: "cors",
+                credentials: "omit",
+                cache: "no-store",
+                redirect: "error",
+                referrerPolicy: "no-referrer",
+                headers: { "x-goog-api-key": apiKey },
+                signal: controller.signal
+            });
+            if (!response.ok) {
+                const detail = response.status === 404
+                    ? "The uploaded file was already removed."
+                    : `Google returned HTTP ${response.status}.`;
+                if (response.status !== 404) throw new Error(detail);
+            }
+        } finally {
+            window.clearTimeout(timeout);
+        }
     }
 
     async function requestGoogleAiStudioContent(instance, requestId, rawParams) {
@@ -3113,7 +3318,22 @@
         instance.googleRequestControllers.add(controller);
         const timeout = window.setTimeout(() => controller.abort(), GOOGLE_REQUEST_TIMEOUT);
 
+        const uploadedFiles = [];
+        let generated;
+        let requestError;
         try {
+            for (const file of params.uploadedFiles) {
+                try {
+                    uploadedFiles.push(await uploadGoogleAiStudioFile(params.apiKey, file, controller.signal));
+                } catch (error) {
+                    if (error.uploadedFile) uploadedFiles.push(error.uploadedFile);
+                    throw error;
+                }
+            }
+            requestBody.contents[0].parts.push(...uploadedFiles.map((file) => ({
+                fileData: { mimeType: file.mimeType, fileUri: file.uri }
+            })));
+
             const response = await fetch(endpoint.href, {
                 method: "POST",
                 mode: "cors",
@@ -3128,25 +3348,7 @@
                 body: JSON.stringify(requestBody),
                 signal: controller.signal
             });
-            const responseText = await response.text();
-            if (responseText.length > MAX_GOOGLE_RESPONSE_SIZE) {
-                throw new Error("Google AI Studio returned an unexpectedly large response.");
-            }
-
-            let responseBody;
-            try {
-                responseBody = JSON.parse(responseText);
-            } catch {
-                throw new Error(`Google AI Studio returned an invalid response (HTTP ${response.status}).`);
-            }
-
-            if (!response.ok) {
-                const detail = isRecord(responseBody) && isRecord(responseBody.error) &&
-                    typeof responseBody.error.message === "string"
-                    ? responseBody.error.message.split(params.apiKey).join("[redacted]").slice(0, 400)
-                    : "Check the API key, model ID, and Google AI Studio quota.";
-                throw new Error(`Google AI Studio request failed (HTTP ${response.status}): ${detail}`);
-            }
+            const responseBody = await readGoogleApiResponse(response, params.apiKey, "request");
 
             const parts = isRecord(responseBody) && responseBody.candidates &&
                 responseBody.candidates[0] &&
@@ -3166,22 +3368,45 @@
             if (text.length > MAX_CHATBAR_OUTPUT_LENGTH) {
                 throw new Error("The generated reply is too long. Lower maxOutputTokens and try again.");
             }
-            if (instances.get(instance.record.id) === instance) {
-                respondToPlugin(instance, requestId, { text, model: params.model }, "");
-            }
+            generated = { text, model: params.model };
         } catch (error) {
-            if (instances.get(instance.record.id) === instance) {
-                const message = controller.signal.aborted
-                    ? "Google AI Studio request timed out. Try again."
-                    : error.message || "Google AI Studio request failed.";
-                respondToPlugin(instance, requestId, null, message.slice(0, 600), {
-                    errorCode: controller.signal.aborted ? "provider_timeout" : "provider_request_failed"
-                });
-            }
+            requestError = error;
         } finally {
             window.clearTimeout(timeout);
-            instance.googleRequestControllers.delete(controller);
         }
+
+        const cleanupResults = await Promise.all(uploadedFiles.map(async (file) => {
+            try {
+                await deleteGoogleAiStudioFile(params.apiKey, file);
+                return "";
+            } catch {
+                return file.name;
+            }
+        }));
+        instance.googleRequestControllers.delete(controller);
+        const cleanupWarning = cleanupResults.some(Boolean)
+            ? "Google could not immediately delete an uploaded file. It will be automatically deleted within 48 hours."
+            : "";
+        if (instances.get(instance.record.id) !== instance) return;
+
+        if (requestError) {
+            const message = controller.signal.aborted
+                ? "Google AI Studio request timed out. Try again."
+                : requestError.message || "Google AI Studio request failed.";
+            respondToPlugin(
+                instance,
+                requestId,
+                null,
+                `${message}${cleanupWarning ? ` ${cleanupWarning}` : ""}`.slice(0, 600),
+                { errorCode: controller.signal.aborted ? "provider_timeout" : "provider_request_failed" }
+            );
+            return;
+        }
+
+        respondToPlugin(instance, requestId, {
+            ...generated,
+            ...(cleanupWarning ? { cleanupWarning } : {})
+        }, "");
     }
 
     function handleBlockedNetworkRequest(instance, data) {

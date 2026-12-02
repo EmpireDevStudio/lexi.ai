@@ -96,7 +96,11 @@
         },
         "acceptsFiles": {
           "type": "boolean",
-          "description": "Accepts a single file explicitly sent by the user from a chat attachment card."
+          "description": "Accepts files explicitly sent by the user from chat attachment cards."
+        },
+        "acceptsComposerFiles": {
+          "type": "boolean",
+          "description": "Receives files explicitly attached to a message sent while this chat-bar plugin is selected."
         },
         "models": {
           "type": "array",
