@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#fbf5ee" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' data:; style-src 'self' 'unsafe-inline' data:; img-src 'self' data:; font-src 'self' data:; media-src 'self' data:; connect-src 'self'; frame-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'" />
+  <title>Three-Cat Chat</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Far-Left Ultra-Thin Main Menu Rail -->
+    <nav class="main-rail" aria-label="Main Menu">
+      <div class="rail-top">
+        <button class="rail-brand" id="brandBtn" type="button" title="Three-Cat Chat" aria-label="Three-Cat Chat">
+          <span class="mini-cats" aria-hidden="true">
+            <span class="mini-cat mini-cat-orange"></span>
+            <span class="mini-cat mini-cat-bw"></span>
+            <span class="mini-cat mini-cat-dark"></span>
+          </span>
+        </button>
+
+        <button class="rail-btn" id="navChatBtn" type="button" title="Chat history" aria-label="Chat history" aria-controls="historyPanel" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+          </svg>
+        </button>
+
+        <button class="rail-btn" id="navPluginsBtn" type="button" title="Plugins" aria-label="Plugins" aria-controls="pluginPanel" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22v-5" />
+            <path d="M9 8V2" />
+            <path d="M15 8V2" />
+            <path d="M18 8v4a6 6 0 0 1-12 0V8z" />
+            <path d="M5 8h14" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="rail-bottom">
+        <button class="rail-btn" id="navSettingsBtn" type="button" title="Settings" aria-label="Settings" aria-haspopup="dialog" aria-controls="settingsModal" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
+      </div>
+    </nav>
+
+    <!-- Shrinkable Chat History Sidebar -->
+    <aside class="history-panel" id="historyPanel" aria-label="Chat History">
+      <div class="history-header">
+        <span class="history-title">History</span>
+        <div class="history-actions">
+          <button class="icon-btn" id="collapseHistoryBtn" type="button" title="Shrink History" aria-label="Shrink History">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="history-list" id="historyList" role="list"></div>
+      <div class="history-footer">
+        <button class="rail-btn" id="navNewChatBtn" type="button" title="New Chat" aria-label="New Chat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+        </button>
+      </div>
+    </aside>
+
+    <aside class="plugin-panel is-collapsed" id="pluginPanel" aria-label="Plugins" aria-hidden="true" inert>
+      <div class="history-header">
+        <span class="history-title">Plugins</span>
+        <div class="history-actions">
+          <button class="icon-btn" id="collapsePluginBtn" type="button" title="Close Plugins" aria-label="Close plugins">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <nav class="plugin-nav-list" id="pluginNavList" aria-label="Installed plugins" aria-busy="true">
+        <p class="plugin-nav-empty" role="status">Loading plugins...</p>
+      </nav>
+      <div class="plugin-panel-footer">
+        <button class="plugin-manage-btn" id="managePluginsBtn" type="button">Manage plugins</button>
+      </div>
+    </aside>
+
+    <!-- Main Chat Stage -->
+    <main class="chat-stage">
+      <section class="plugin-workspace" id="pluginWorkspace" aria-labelledby="pluginWorkspaceTitle" hidden>
+        <header class="plugin-workspace-header">
+          <div class="plugin-workspace-heading">
+            <h1 id="pluginWorkspaceTitle">Plugin</h1>
+            <p id="pluginWorkspaceDescription"></p>
+          </div>
+          <div class="plugin-workspace-actions">
+            <button class="plugin-workspace-btn" id="pluginWorkspaceSettingsBtn" type="button">Plugin settings</button>
+            <button class="plugin-workspace-btn is-primary" id="pluginBackToChatBtn" type="button">Back to chat</button>
+          </div>
+        </header>
+        <div class="plugin-workspace-content">
+          <p class="plugin-workspace-status" id="pluginWorkspaceStatus" role="status" aria-live="polite"></p>
+          <div class="plugin-workspace-notice" id="pluginWorkspaceNotice" hidden>
+            <p id="pluginWorkspaceNoticeText"></p>
+            <button class="plugin-workspace-btn" id="pluginWorkspaceNoticeSettingsBtn" type="button">Open Settings</button>
+          </div>
+          <div class="plugin-workspace-frame-host" id="pluginWorkspaceFrameHost"></div>
+        </div>
+      </section>
+      <section class="chat-content" id="chatContent" aria-live="polite">
+        <div class="empty-state" id="emptyState">
+          <div class="greeting-scene">
+            <div class="greeting-copy">
+              <h1 class="empty-title">How can I help?</h1>
+              <p class="empty-subtitle">Start a new conversation or select one from your history.</p>
+            </div>
+          </div>
+        </div>
+        <canvas id="catOrbitCanvas" class="cat-bg-canvas" aria-hidden="true"></canvas>
+        <div class="messages-scroll" id="messagesScroll"></div>
+      </section>
+
+      <!-- Ultra-Thin Composer -->
+      <footer class="composer-wrap" id="composerWrap">
+        <form class="composer-bar" id="composerForm">
+          <div class="composer-plugin-buttons" id="composerPluginButtons" role="group" aria-label="Chat-bar plugins" hidden></div>
+          <textarea
+            id="messageInput"
+            class="composer-input"
+            rows="1"
+            placeholder="Ask anything..."
+            aria-label="Message input"
+          ></textarea>
+          <button class="send-btn" id="sendBtn" type="submit" title="Send message" aria-label="Send message">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="22" y1="2" x2="11" y2="13" />
+              <polygon points="22 2 15 22 11 13 2 9 22 2" />
+            </svg>
+          </button>
+        </form>
+        <p class="composer-plugin-status" id="composerPluginStatus" role="status" aria-live="polite" hidden></p>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settingsTitle">Settings</h2>
+        <button class="icon-btn" id="closeSettingsBtn" type="button" aria-label="Close settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <label class="setting-row">
+          <div class="setting-meta">
+            <span class="setting-name">Orbit Speed</span>
+            <span class="setting-value" id="speedValue">1.0x</span>
+          </div>
+          <input type="range" id="speedRange" min="0.3" max="2.5" step="0.1" value="1.0" />
+        </label>
+
+        <label class="setting-row">
+          <div class="setting-meta">
+            <span class="setting-name">Gravity Pull</span>
+            <span class="setting-value" id="gravityValue">1.0x</span>
+          </div>
+          <input type="range" id="gravityRange" min="0.4" max="2.2" step="0.1" value="1.0" />
+        </label>
+
+        <label class="setting-row">
+          <div class="setting-meta">
+            <span class="setting-name">Background Cat Opacity</span>
+            <span class="setting-value" id="opacityValue">75%</span>
+          </div>
+          <input type="range" id="opacityRange" min="0.2" max="1.0" step="0.05" value="0.75" />
+        </label>
+
+        <label class="setting-toggle">
+          <span>Show infinity orbit path</span>
+          <input type="checkbox" id="showTrackToggle" />
+        </label>
+
+        <label class="setting-toggle">
+          <span>Show Orbit Trails</span>
+          <input type="checkbox" id="showTrailsToggle" checked />
+        </label>
+
+        <section class="plugin-manager" aria-labelledby="pluginManagerTitle">
+          <div class="plugin-manager-header">
+            <div>
+              <h3 id="pluginManagerTitle">Plugins</h3>
+              <p class="plugin-manager-description">Choose a plugin folder with manifest.json and index.html. Only import code you trust; review permissions before enabling.</p>
+            </div>
+            <div class="plugin-manager-actions">
+              <input id="pluginFolderInput" type="file" webkitdirectory directory multiple hidden aria-label="Choose a plugin folder" />
+              <button type="button" class="plugin-reload-btn" id="importPluginBtn">Import folder</button>
+              <button type="button" class="plugin-reload-btn" id="reloadPluginsBtn">Reload</button>
+            </div>
+          </div>
+          <p class="plugin-manager-status" id="pluginManagerStatus" role="status" aria-live="polite">Loading plugin registry...</p>
+          <div class="plugin-manager-list" id="pluginManagerList"></div>
+        </section>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn-ghost" id="resetSettingsBtn" type="button">Reset Defaults</button>
+        <button class="btn-danger-ghost" id="clearChatsBtn" type="button">Clear All Chats</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="pluginToastRegion" class="plugin-toast-region" role="status" aria-live="polite"></div>
+
+  <script src="plugin-host.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>

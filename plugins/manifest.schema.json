@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Three Cat Chat UI Plugin Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "version",
+    "apiVersion",
+    "type",
+    "description",
+    "entry",
+    "permissions"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "apiVersion": {
+      "const": 1
+    },
+    "type": {
+      "const": "ui"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "entry": {
+      "const": "index.html"
+    },
+    "permissions": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 4,
+      "items": {
+        "enum": [
+          "notifications"
+        ]
+      }
+    },
+    "chatBar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "label",
+        "icon",
+        "placeholder"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "icon": {
+          "enum": [
+            "sparkles",
+            "code",
+            "wand"
+          ]
+        },
+        "placeholder": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      }
+    },
+    "assets": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 499,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512,
+        "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.?(/|$))(?!.*\\\\)(?![A-Za-z][A-Za-z0-9+.-]*:).+$"
+      }
+    }
+  }
+}

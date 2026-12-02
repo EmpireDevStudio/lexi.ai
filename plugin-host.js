@@ -1,0 +1,1941 @@
+(() => {
+    "use strict";
+
+    const API_VERSION = 1;
+    const CHANNEL = "three-cat-chat-plugin";
+    const PREFERENCES_KEY = "three_cat_chat_plugin_preferences_v1";
+    const MAX_MESSAGE_LENGTH = 16384;
+    const MAX_CHATBAR_INPUT_LENGTH = 12000;
+    const MAX_CHATBAR_OUTPUT_LENGTH = 50000;
+    const CHATBAR_RESPONSE_TIMEOUT = 20000;
+    const IMPORT_DATABASE_NAME = "three-cat-chat-plugin-imports";
+    const IMPORT_DATABASE_VERSION = 1;
+    const MAX_IMPORTED_PLUGINS = 50;
+    const MAX_IMPORTED_FILES = 500;
+    const MAX_IMPORTED_FILE_SIZE = 10 * 1024 * 1024;
+    const MAX_IMPORTED_PACKAGE_SIZE = 25 * 1024 * 1024;
+    const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
+    const SUPPORTED_PERMISSIONS = {
+        notifications: "Show short in-app notifications."
+    };
+    const CHATBAR_ICON_PATHS = {
+        sparkles: [
+            "M12 3 14.1 9.9 21 12l-6.9 2.1L12 21l-2.1-6.9L3 12l6.9-2.1L12 3Z",
+            "m19 3 .7 2.3L22 6l-2.3.7L19 9l-.7-2.3L16 6l2.3-.7L19 3Z"
+        ],
+        code: [
+            "m8 7-5 5 5 5",
+            "m16 7 5 5-5 5",
+            "m14 4-4 16"
+        ],
+        wand: [
+            "m4 20 12-12",
+            "m13 5 2-2 2 2-2 2",
+            "m16 12 2-2 2 2-2 2",
+            "m5 3 .7 2.3L8 6l-2.3.7L5 9l-.7-2.3L2 6l2.3-.7L5 3Z"
+        ]
+    };
+
+    let listElement = null;
+    let statusElement = null;
+    let reloadButton = null;
+    let importButton = null;
+    let importInput = null;
+    let notificationRegion = null;
+    let navigationElement = null;
+    let workspaceTitleElement = null;
+    let workspaceDescriptionElement = null;
+    let workspaceStatusElement = null;
+    let workspaceNoticeElement = null;
+    let workspaceNoticeTextElement = null;
+    let workspaceNoticeSettingsButton = null;
+    let workspaceFrameHost = null;
+    let chatBarElement = null;
+    let messageInput = null;
+    let sendButton = null;
+    let composerStatusElement = null;
+    let defaultComposerPlaceholder = "";
+    let onWorkspaceChange = null;
+    let onOpenSettings = null;
+    let preferences = { version: 1, plugins: {} };
+    let preferencesWarning = "";
+    let records = [];
+    let isInitialized = false;
+    let isLoading = false;
+    let isImporting = false;
+    let reloadQueued = false;
+    let registeredPluginIds = new Set();
+    let selectedPluginId = "";
+    let activeChatBarPluginId = "";
+    const instances = new Map();
+
+    function isRecord(value) {
+        return value !== null && typeof value === "object" && !Array.isArray(value);
+    }
+
+    function setManagerStatus(message, isError) {
+        statusElement.textContent = message;
+        statusElement.classList.toggle("is-error", Boolean(isError));
+    }
+
+    function setComposerStatus(message, isError) {
+        composerStatusElement.textContent = message;
+        composerStatusElement.classList.toggle("is-error", Boolean(isError));
+        composerStatusElement.hidden = !message;
+    }
+
+    function updateChatBarButtonStates() {
+        if (!chatBarElement) return;
+        chatBarElement.querySelectorAll("[data-plugin-id]").forEach((button) => {
+            const isActive = button.dataset.pluginId === activeChatBarPluginId;
+            button.setAttribute("aria-pressed", String(isActive));
+            button.classList.toggle("is-active", isActive);
+        });
+    }
+
+    function createChatBarIcon(name) {
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("fill", "none");
+        svg.setAttribute("stroke", "currentColor");
+        svg.setAttribute("stroke-width", "1.6");
+        svg.setAttribute("stroke-linecap", "round");
+        svg.setAttribute("stroke-linejoin", "round");
+        svg.setAttribute("aria-hidden", "true");
+        svg.setAttribute("focusable", "false");
+
+        CHATBAR_ICON_PATHS[name].forEach((pathData) => {
+            const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+            path.setAttribute("d", pathData);
+            svg.appendChild(path);
+        });
+        return svg;
+    }
+
+    function setChatBarMode(pluginId, statusMessage, isError, shouldFocus) {
+        const previousId = activeChatBarPluginId;
+        if (previousId && previousId !== pluginId) {
+            const previousInstance = instances.get(previousId);
+            if (previousInstance && previousInstance.pendingChatBarRequestId) {
+                window.clearTimeout(previousInstance.chatBarTimeout);
+                previousInstance.chatBarTimeout = 0;
+                previousInstance.pendingChatBarRequestId = "";
+                restoreChatBarInput(previousInstance);
+            }
+        }
+
+        activeChatBarPluginId = pluginId;
+        const record = records.find((item) => item.id === pluginId);
+        if (record && record.manifest && record.manifest.chatBar) {
+            messageInput.placeholder = record.manifest.chatBar.placeholder;
+            messageInput.setAttribute("aria-label", `${record.manifest.chatBar.label} input`);
+            sendButton.title = `Send to ${record.manifest.chatBar.label}`;
+            sendButton.setAttribute("aria-label", `Send to ${record.manifest.chatBar.label}`);
+        } else {
+            messageInput.placeholder = defaultComposerPlaceholder;
+            messageInput.setAttribute("aria-label", "Message input");
+            sendButton.title = "Send message";
+            sendButton.setAttribute("aria-label", "Send message");
+        }
+
+        updateChatBarButtonStates();
+        setComposerStatus(statusMessage || "", isError);
+        if (shouldFocus) {
+            messageInput.focus();
+        }
+    }
+
+    function renderChatBarButtons() {
+        if (!chatBarElement) return;
+
+        const availableRecords = records.filter((record) =>
+            !record.error && record.manifest && record.manifest.chatBar &&
+            record.manifest.chatBar.enabled && getPluginPreferences(record.id).enabled
+        );
+        if (activeChatBarPluginId &&
+            !availableRecords.some((record) => record.id === activeChatBarPluginId)) {
+            setChatBarMode("", "The selected plugin is no longer enabled.", true, false);
+        }
+
+        chatBarElement.replaceChildren();
+        availableRecords.forEach((record) => {
+            const config = record.manifest.chatBar;
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "composer-plugin-btn";
+            button.dataset.pluginId = record.id;
+            button.title = `Use ${config.label} in the chat bar`;
+            button.setAttribute("aria-label", `Use ${config.label}`);
+            button.setAttribute("aria-pressed", "false");
+            button.appendChild(createChatBarIcon(config.icon));
+            button.addEventListener("click", () => {
+                const nextId = activeChatBarPluginId === record.id ? "" : record.id;
+                const status = nextId
+                    ? `${config.label} selected. Enter an idea and press Send.`
+                    : "";
+                setChatBarMode(nextId, status, false, true);
+            });
+            chatBarElement.appendChild(button);
+        });
+        chatBarElement.hidden = availableRecords.length === 0;
+        updateChatBarButtonStates();
+    }
+
+    function setRecordStatus(record, message, isError) {
+        if (record.statusElement) {
+            record.statusElement.textContent = message;
+            record.statusElement.classList.toggle("is-error", Boolean(isError));
+        }
+
+        updateNavigationEntry(record);
+        if (selectedPluginId !== record.id) {
+            return;
+        }
+
+        workspaceStatusElement.textContent = message;
+        workspaceStatusElement.classList.toggle("is-error", Boolean(isError));
+        if (isError) {
+            showWorkspaceNotice(message, true);
+        } else if (!getPluginPreferences(record.id).enabled) {
+            workspaceFrameHost.hidden = true;
+            showWorkspaceNotice("This plugin is disabled. Review its permissions in Settings to enable it.", true);
+        } else if (message === "Starting..." || message === "Running.") {
+            workspaceNoticeElement.hidden = true;
+            workspaceFrameHost.hidden = false;
+        }
+    }
+
+    function showWorkspaceNotice(message, showSettings) {
+        workspaceFrameHost.hidden = true;
+        workspaceNoticeTextElement.textContent = message;
+        workspaceNoticeSettingsButton.hidden = !showSettings;
+        workspaceNoticeElement.hidden = false;
+    }
+
+    function getNavigationState(record) {
+        if (record.error) {
+            return "Unavailable";
+        }
+        return getPluginPreferences(record.id).enabled ? "Enabled" : "Not enabled";
+    }
+
+    function updateNavigationEntry(record) {
+        if (!record.navigationStatusElement) {
+            return;
+        }
+        record.navigationStatusElement.textContent = getNavigationState(record);
+        const enabled = !record.error && getPluginPreferences(record.id).enabled;
+        if (record.navigationToggleElement) {
+            record.navigationToggleElement.setAttribute("aria-checked", String(enabled));
+            record.navigationToggleElement.disabled = Boolean(record.error);
+            record.navigationToggleElement.title = record.error
+                ? "This plugin is unavailable."
+                : `${enabled ? "Disable" : "Enable"} ${record.manifest ? record.manifest.name : record.id}`;
+        }
+        if (record.navigationItemElement) {
+            record.navigationItemElement.classList.toggle(
+                "is-current",
+                selectedPluginId === record.id
+            );
+        }
+        if (record.navigationButton) {
+            if (selectedPluginId === record.id) {
+                record.navigationButton.setAttribute("aria-current", "page");
+            } else {
+                record.navigationButton.removeAttribute("aria-current");
+            }
+        }
+    }
+
+    function setPluginNavigationMessage(message, isLoading) {
+        navigationElement.replaceChildren();
+        const status = document.createElement("p");
+        status.className = "plugin-nav-empty";
+        status.setAttribute("role", "status");
+        status.textContent = message;
+        navigationElement.appendChild(status);
+        navigationElement.setAttribute("aria-busy", String(Boolean(isLoading)));
+    }
+
+    function renderPluginNavigation() {
+        navigationElement.replaceChildren();
+        navigationElement.setAttribute("aria-busy", "false");
+        if (records.length === 0) {
+            setPluginNavigationMessage("No plugins are installed.", false);
+            return;
+        }
+
+        records.forEach((record) => {
+            const item = document.createElement("div");
+            item.className = "plugin-nav-item";
+
+            const openButton = document.createElement("button");
+            openButton.type = "button";
+            openButton.className = "plugin-nav-open";
+
+            const copy = document.createElement("span");
+            copy.className = "plugin-nav-copy";
+
+            const name = document.createElement("span");
+            name.className = "plugin-nav-name";
+            name.textContent = record.manifest ? record.manifest.name : record.id;
+
+            const description = document.createElement("span");
+            description.className = "plugin-nav-status";
+            description.textContent = record.manifest
+                ? record.manifest.description
+                : "This plugin could not be loaded.";
+
+            const status = document.createElement("span");
+            status.className = "plugin-nav-state";
+
+            copy.append(name, description, status);
+            openButton.appendChild(copy);
+            openButton.addEventListener("click", () => openPlugin(record.id));
+
+            const toggle = document.createElement("button");
+            toggle.type = "button";
+            toggle.className = "plugin-nav-toggle";
+            toggle.setAttribute("role", "switch");
+            toggle.setAttribute("aria-label", record.manifest
+                ? record.manifest.name
+                : `Enable ${record.id}`);
+            toggle.disabled = Boolean(record.error);
+            toggle.addEventListener("click", (event) => {
+                event.stopPropagation();
+                const wasEnabled = getPluginPreferences(record.id).enabled;
+                const missingPermission = !wasEnabled && record.manifest &&
+                    record.manifest.permissions.some((permission) =>
+                        !record.permissionInputs.some((input) =>
+                            input.value === permission && input.checked
+                        )
+                    );
+                togglePlugin(record);
+                if (missingPermission && !getPluginPreferences(record.id).enabled) {
+                    onOpenSettings();
+                }
+            });
+
+            item.append(openButton, toggle);
+            navigationElement.appendChild(item);
+
+            record.navigationItemElement = item;
+            record.navigationButton = openButton;
+            record.navigationToggleElement = toggle;
+            record.navigationStatusElement = status;
+            updateNavigationEntry(record);
+        });
+    }
+
+    function readPreferences() {
+        let raw;
+        try {
+            raw = window.localStorage.getItem(PREFERENCES_KEY);
+        } catch (error) {
+            throw new Error(`Browser storage is unavailable: ${error.message}`);
+        }
+
+        if (!raw) {
+            return { version: 1, plugins: {} };
+        }
+
+        let parsed;
+        try {
+            parsed = JSON.parse(raw);
+        } catch (error) {
+            throw new Error(`Saved plugin settings are invalid JSON: ${error.message}`);
+        }
+
+        if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.plugins)) {
+            throw new Error("Saved plugin settings use an unsupported format. Plugins are starting disabled.");
+        }
+
+        const normalized = { version: 1, plugins: {} };
+        for (const [id, settings] of Object.entries(parsed.plugins)) {
+            if (!PLUGIN_ID_PATTERN.test(id) || !isRecord(settings) ||
+                typeof settings.enabled !== "boolean" || !Array.isArray(settings.grants) ||
+                settings.grants.some((permission) => typeof permission !== "string")) {
+                throw new Error("Saved plugin settings are malformed. Plugins are starting disabled.");
+            }
+
+            normalized.plugins[id] = {
+                enabled: settings.enabled,
+                grants: Array.from(new Set(settings.grants))
+            };
+        }
+
+        return normalized;
+    }
+
+    function savePreferences() {
+        try {
+            window.localStorage.setItem(PREFERENCES_KEY, JSON.stringify(preferences));
+            preferencesWarning = "";
+            return true;
+        } catch (error) {
+            setManagerStatus(`Could not save plugin settings: ${error.message}`, true);
+            return false;
+        }
+    }
+
+    function getPluginPreferences(id) {
+        return preferences.plugins[id] || { enabled: false, grants: [] };
+    }
+
+    function validateRegistry(registry) {
+        if (!isRecord(registry) || registry.schemaVersion !== 1 ||
+            !Array.isArray(registry.plugins) || registry.plugins.length > 50) {
+            throw new Error("The registry must contain a version 1 schema and up to 50 plugin IDs.");
+        }
+
+        const seen = new Set();
+        for (const id of registry.plugins) {
+            if (typeof id !== "string" || !PLUGIN_ID_PATTERN.test(id) || seen.has(id)) {
+                throw new Error("The registry contains an invalid or duplicate plugin ID.");
+            }
+            seen.add(id);
+        }
+    }
+
+    function isSafePluginAssetPath(path) {
+        return typeof path === "string" && path.length > 0 && path.length <= 512 &&
+            !path.startsWith("/") && !path.includes("\\") && !path.includes("\0") &&
+            !/^[a-z][a-z0-9+.-]*:/i.test(path) &&
+            path.split("/").every((part) => part && part !== "." && part !== "..");
+    }
+
+    async function readPluginRegistry() {
+        const response = await fetch("plugins/registry.json", { cache: "no-cache" });
+        if (!response.ok) {
+            throw new Error(`Registry request failed with HTTP ${response.status}.`);
+        }
+        const registry = await response.json();
+        validateRegistry(registry);
+        return registry;
+    }
+
+    function validateManifest(manifest, expectedId) {
+        const allowedKeys = new Set([
+            "id", "name", "version", "apiVersion", "type", "description", "entry",
+            "permissions", "chatBar", "assets"
+        ]);
+        if (!isRecord(manifest) || Object.keys(manifest).some((key) => !allowedKeys.has(key))) {
+            throw new Error("The manifest has an invalid shape or unsupported fields.");
+        }
+
+        if (manifest.id !== expectedId ||
+            typeof manifest.name !== "string" || manifest.name.length < 1 || manifest.name.length > 64 ||
+            typeof manifest.description !== "string" || manifest.description.length > 240 ||
+            typeof manifest.version !== "string" || !/^\d+\.\d+\.\d+$/.test(manifest.version) ||
+            manifest.apiVersion !== API_VERSION || manifest.type !== "ui" ||
+            manifest.entry !== "index.html" || !Array.isArray(manifest.permissions) ||
+            manifest.permissions.length > 4) {
+            throw new Error("The manifest does not match the supported plugin contract.");
+        }
+
+        const uniquePermissions = new Set();
+        for (const permission of manifest.permissions) {
+            if (typeof permission !== "string" ||
+                !Object.prototype.hasOwnProperty.call(SUPPORTED_PERMISSIONS, permission) ||
+                uniquePermissions.has(permission)) {
+                throw new Error(`The manifest requests an unsupported or duplicate permission: ${permission}`);
+            }
+            uniquePermissions.add(permission);
+        }
+
+        if (manifest.chatBar !== undefined) {
+            const chatBar = manifest.chatBar;
+            const chatBarKeys = new Set(["enabled", "label", "icon", "placeholder"]);
+            if (!isRecord(chatBar) || Object.keys(chatBar).some((key) => !chatBarKeys.has(key)) ||
+                typeof chatBar.enabled !== "boolean" ||
+                typeof chatBar.label !== "string" || chatBar.label.length < 1 || chatBar.label.length > 32 ||
+                !Object.prototype.hasOwnProperty.call(CHATBAR_ICON_PATHS, chatBar.icon) ||
+                typeof chatBar.placeholder !== "string" ||
+                chatBar.placeholder.length < 1 || chatBar.placeholder.length > 120) {
+                throw new Error("The manifest contains invalid chat-bar metadata.");
+            }
+        }
+
+        if (manifest.assets !== undefined) {
+            if (!Array.isArray(manifest.assets) || manifest.assets.length >= MAX_IMPORTED_FILES ||
+                new Set(manifest.assets).size !== manifest.assets.length ||
+                manifest.assets.some((path) => !isSafePluginAssetPath(path))) {
+                throw new Error("The manifest contains an invalid local asset list.");
+            }
+        }
+    }
+
+    function openImportedPluginDatabase() {
+        if (!window.indexedDB) {
+            throw new Error("This browser does not support local plugin storage.");
+        }
+
+        return new Promise((resolve, reject) => {
+            const request = window.indexedDB.open(IMPORT_DATABASE_NAME, IMPORT_DATABASE_VERSION);
+            let blocked = false;
+
+            request.onupgradeneeded = () => {
+                const database = request.result;
+                if (!database.objectStoreNames.contains("plugins")) {
+                    database.createObjectStore("plugins", { keyPath: "id" });
+                }
+                if (!database.objectStoreNames.contains("files")) {
+                    const files = database.createObjectStore("files", { keyPath: "key" });
+                    files.createIndex("byPluginId", "pluginId", { unique: false });
+                }
+            };
+            request.onblocked = () => {
+                blocked = true;
+                reject(new Error("Close other app tabs to finish opening local plugin storage."));
+            };
+            request.onerror = () => {
+                reject(new Error(`Local plugin storage failed: ${request.error.message}`));
+            };
+            request.onsuccess = () => {
+                if (blocked) {
+                    request.result.close();
+                    return;
+                }
+                resolve(request.result);
+            };
+        });
+    }
+
+    async function readImportedPluginPackages() {
+        const database = await openImportedPluginDatabase();
+        return new Promise((resolve, reject) => {
+            const transaction = database.transaction("plugins", "readonly");
+            const request = transaction.objectStore("plugins").getAll();
+            request.onsuccess = () => {
+                database.close();
+                resolve(request.result || []);
+            };
+            request.onerror = () => {
+                database.close();
+                reject(new Error(`Imported plugin list failed: ${request.error.message}`));
+            };
+            transaction.onabort = () => {
+                database.close();
+                reject(new Error(`Imported plugin list failed: ${transaction.error.message}`));
+            };
+        });
+    }
+
+    async function readImportedPluginFiles(id) {
+        const database = await openImportedPluginDatabase();
+        return new Promise((resolve, reject) => {
+            const transaction = database.transaction("files", "readonly");
+            const request = transaction.objectStore("files").index("byPluginId").getAll(id);
+            request.onsuccess = () => {
+                database.close();
+                resolve(request.result || []);
+            };
+            request.onerror = () => {
+                database.close();
+                reject(new Error(`Imported plugin files failed: ${request.error.message}`));
+            };
+            transaction.onabort = () => {
+                database.close();
+                reject(new Error(`Imported plugin files failed: ${transaction.error.message}`));
+            };
+        });
+    }
+
+    async function storeImportedPluginPackage(manifest, files) {
+        const database = await openImportedPluginDatabase();
+        return new Promise((resolve, reject) => {
+            const transaction = database.transaction(["plugins", "files"], "readwrite");
+            const fileStore = transaction.objectStore("files");
+            transaction.oncomplete = () => {
+                database.close();
+                resolve();
+            };
+            transaction.onerror = () => {
+                database.close();
+                reject(new Error(`Could not save this plugin folder: ${transaction.error.message}`));
+            };
+            transaction.onabort = () => {
+                database.close();
+                reject(new Error(`Could not save this plugin folder: ${transaction.error.message}`));
+            };
+
+            try {
+                transaction.objectStore("plugins").add({
+                    id: manifest.id,
+                    manifest,
+                    importedAt: Date.now()
+                });
+                files.forEach(({ path, file }) => {
+                    fileStore.add({
+                        key: `${manifest.id}/${path}`,
+                        pluginId: manifest.id,
+                        path,
+                        blob: file
+                    });
+                });
+            } catch (error) {
+                transaction.abort();
+                database.close();
+                reject(new Error(`Could not save this plugin folder: ${error.message}`));
+            }
+        });
+    }
+
+    async function removeImportedPluginPackage(id) {
+        const database = await openImportedPluginDatabase();
+        return new Promise((resolve, reject) => {
+            const transaction = database.transaction(["plugins", "files"], "readwrite");
+            const fileStore = transaction.objectStore("files");
+            transaction.objectStore("plugins").delete(id);
+            const request = fileStore.index("byPluginId").openKeyCursor(window.IDBKeyRange.only(id));
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (cursor) {
+                    fileStore.delete(cursor.primaryKey);
+                    cursor.continue();
+                }
+            };
+            transaction.oncomplete = () => {
+                database.close();
+                resolve();
+            };
+            transaction.onerror = () => {
+                database.close();
+                reject(new Error(`Could not remove the failed import: ${transaction.error.message}`));
+            };
+            transaction.onabort = () => {
+                database.close();
+                reject(new Error(`Could not remove the failed import: ${transaction.error.message}`));
+            };
+        });
+    }
+
+    function resolveImportedAssetPath(reference, basePath) {
+        const trimmed = reference.trim();
+        if (!trimmed || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(trimmed)) {
+            return null;
+        }
+
+        const match = trimmed.match(/^([^?#]*)([?#].*)?$/);
+        let requestedPath = match[1];
+        if (!requestedPath) return null;
+        try {
+            requestedPath = decodeURIComponent(requestedPath);
+        } catch (error) {
+            throw new Error(`A plugin asset has an invalid URL: ${reference}`);
+        }
+        if (requestedPath.includes("\\") || requestedPath.includes("\0")) {
+            throw new Error(`A plugin asset has an unsafe URL: ${reference}`);
+        }
+
+        const pathParts = [];
+        if (!requestedPath.startsWith("/")) {
+            const baseDirectory = basePath.includes("/")
+                ? basePath.slice(0, basePath.lastIndexOf("/") + 1)
+                : "";
+            baseDirectory.split("/").filter(Boolean).forEach((part) => pathParts.push(part));
+        }
+        requestedPath.replace(/^\/+/, "").split("/").forEach((part) => {
+            if (!part || part === ".") return;
+            if (part === "..") {
+                if (pathParts.length === 0) {
+                    throw new Error(`A plugin asset escapes its folder: ${reference}`);
+                }
+                pathParts.pop();
+                return;
+            }
+            pathParts.push(part);
+        });
+
+        return {
+            path: pathParts.join("/"),
+            suffix: match[2] || ""
+        };
+    }
+
+    function getImportedAssetUrl(reference, basePath, assetUrls) {
+        const resolved = resolveImportedAssetPath(reference, basePath);
+        if (!resolved) return reference;
+        const assetUrl = assetUrls.get(resolved.path);
+        if (!assetUrl) {
+            throw new Error(`Plugin asset not found: ${resolved.path}`);
+        }
+        return `${assetUrl}${resolved.suffix}`;
+    }
+
+    function rewriteImportedCss(css, basePath, assetUrls) {
+        const withUrlFunctions = css.replace(
+            /url\(\s*(?:(["'])(.*?)\1|([^)]*?))\s*\)/gi,
+            (match, quote, quotedValue, unquotedValue) => {
+                const reference = (quotedValue || unquotedValue || "").trim();
+                const rewritten = getImportedAssetUrl(reference, basePath, assetUrls);
+                return `url("${rewritten.replace(/"/g, "%22")}")`;
+            }
+        );
+        return withUrlFunctions.replace(
+            /(@import\s+)(["'])([^"']+)\2/gi,
+            (match, prefix, quote, reference) =>
+                `${prefix}${quote}${getImportedAssetUrl(reference, basePath, assetUrls)}${quote}`
+        );
+    }
+
+    function addDataSourcesToCsp(content) {
+        const directives = content.split(";").map((directive) => directive.trim()).filter(Boolean);
+        [
+            "script-src",
+            "script-src-elem",
+            "style-src",
+            "style-src-elem",
+            "img-src",
+            "font-src",
+            "media-src"
+        ].forEach((name) => {
+            const index = directives.findIndex((directive) =>
+                directive.split(/\s+/)[0].toLowerCase() === name
+            );
+            if (index === -1) {
+                directives.push(`${name} data:`);
+            } else if (!directives[index].split(/\s+/).includes("data:")) {
+                directives[index] += " data:";
+            }
+        });
+        return directives.join("; ");
+    }
+
+    function getImportedMimeType(file) {
+        const type = file.blob.type.split(";")[0].trim();
+        if (type && type !== "application/octet-stream") {
+            return type;
+        }
+
+        const extension = file.path.includes(".") ? file.path.split(".").pop().toLowerCase() : "";
+        const types = {
+            aac: "audio/aac",
+            avif: "image/avif",
+            bmp: "image/bmp",
+            eot: "application/vnd.ms-fontobject",
+            css: "text/css",
+            gif: "image/gif",
+            htm: "text/html",
+            html: "text/html",
+            jpeg: "image/jpeg",
+            jpg: "image/jpeg",
+            js: "text/javascript",
+            json: "application/json",
+            mjs: "text/javascript",
+            mp3: "audio/mpeg",
+            mp4: "video/mp4",
+            m4a: "audio/mp4",
+            mov: "video/quicktime",
+            ogv: "video/ogg",
+            ogg: "audio/ogg",
+            otf: "font/otf",
+            png: "image/png",
+            svg: "image/svg+xml",
+            txt: "text/plain",
+            ttf: "font/ttf",
+            wav: "audio/wav",
+            webm: "video/webm",
+            webp: "image/webp",
+            wasm: "application/wasm",
+            woff: "font/woff",
+            woff2: "font/woff2"
+        };
+        return types[extension] || "application/octet-stream";
+    }
+
+    function readBlobAsDataUrl(blob, mimeType) {
+        const typedBlob = new Blob([blob], { type: mimeType });
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+                if (typeof reader.result !== "string") {
+                    reject(new Error("Could not encode an imported plugin asset."));
+                    return;
+                }
+                resolve(reader.result);
+            };
+            reader.onerror = () => reject(reader.error || new Error("Could not read a plugin asset."));
+            reader.onabort = () => reject(new Error("Reading a plugin asset was cancelled."));
+            reader.readAsDataURL(typedBlob);
+        });
+    }
+
+    async function createSandboxedPluginDocument(files, expectedPluginId) {
+        const fileByPath = new Map();
+        const assetUrls = new Map();
+
+        for (const file of files) {
+            if (!isRecord(file) || (expectedPluginId && file.pluginId !== expectedPluginId) ||
+                typeof file.path !== "string" || file.path.length > 512 ||
+                file.path.split("/").some((part) =>
+                    !part || part === "." || part === ".." ||
+                    part.includes("\\") || part.includes("\0")
+                ) || !(file.blob instanceof Blob) || fileByPath.has(file.path)) {
+                throw new Error("Imported plugin storage contains an invalid file.");
+            }
+
+            fileByPath.set(file.path, file);
+            assetUrls.set(file.path, await readBlobAsDataUrl(file.blob, getImportedMimeType(file)));
+        }
+
+        const entry = fileByPath.get("index.html");
+        if (!entry) {
+            throw new Error("The imported plugin entry file is missing.");
+        }
+
+        for (const file of files) {
+            if (!file.path.toLowerCase().endsWith(".css")) continue;
+            const css = await file.blob.text();
+            const rewrittenCss = rewriteImportedCss(css, file.path, assetUrls);
+            assetUrls.set(
+                file.path,
+                await readBlobAsDataUrl(
+                    new Blob([rewrittenCss], { type: "text/css;charset=utf-8" }),
+                    "text/css"
+                )
+            );
+        }
+
+        const html = await entry.blob.text();
+        const pluginDocument = new DOMParser().parseFromString(html, "text/html");
+        const cspMeta = Array.from(pluginDocument.querySelectorAll("meta[http-equiv]"))
+            .find((meta) => meta.getAttribute("http-equiv").toLowerCase() === "content-security-policy");
+        if (cspMeta) {
+            cspMeta.setAttribute("content", addDataSourcesToCsp(cspMeta.getAttribute("content") || ""));
+            pluginDocument.head.prepend(cspMeta);
+        } else {
+            const restrictiveCspMeta = pluginDocument.createElement("meta");
+            restrictiveCspMeta.setAttribute("http-equiv", "Content-Security-Policy");
+            restrictiveCspMeta.setAttribute(
+                "content",
+                "default-src 'none'; script-src data:; style-src data: 'unsafe-inline'; " +
+                "img-src data:; font-src data:; media-src data:; connect-src 'none'; " +
+                "object-src 'none'; base-uri 'none'; form-action 'none'"
+            );
+            pluginDocument.head.prepend(restrictiveCspMeta);
+        }
+        pluginDocument.querySelectorAll("base").forEach((base) => base.remove());
+
+        [
+            ["script[src]", "src"],
+            ["link[href]", "href"],
+            ["img[src]", "src"],
+            ["audio[src]", "src"],
+            ["video[src]", "src"],
+            ["video[poster]", "poster"],
+            ["source[src]", "src"],
+            ["track[src]", "src"],
+            ["input[src]", "src"],
+            ["object[data]", "data"],
+            ["embed[src]", "src"]
+        ].forEach(([selector, attribute]) => {
+            pluginDocument.querySelectorAll(selector).forEach((element) => {
+                element.setAttribute(
+                    attribute,
+                    getImportedAssetUrl(element.getAttribute(attribute), "index.html", assetUrls)
+                );
+            });
+        });
+        pluginDocument.querySelectorAll("[srcset]").forEach((element) => {
+            const srcset = element.getAttribute("srcset");
+            if (/^\s*data:/i.test(srcset)) return;
+            const rewritten = srcset.split(",").map((candidate) => {
+                const match = candidate.trim().match(/^(\S+)(\s+.*)?$/);
+                return match
+                    ? `${getImportedAssetUrl(match[1], "index.html", assetUrls)}${match[2] || ""}`
+                    : candidate;
+            });
+            element.setAttribute("srcset", rewritten.join(", "));
+        });
+        pluginDocument.querySelectorAll("style").forEach((style) => {
+            style.textContent = rewriteImportedCss(style.textContent, "index.html", assetUrls);
+        });
+        pluginDocument.querySelectorAll("[style]").forEach((element) => {
+            element.setAttribute(
+                "style",
+                rewriteImportedCss(element.getAttribute("style"), "index.html", assetUrls)
+            );
+        });
+
+        const documentHtml = `<!doctype html>\n${pluginDocument.documentElement.outerHTML}`;
+        const documentUrl = await readBlobAsDataUrl(
+            new Blob([documentHtml], { type: "text/html;charset=utf-8" }),
+            "text/html;charset=utf-8"
+        );
+        return { url: documentUrl, objectUrls: [] };
+    }
+
+    async function createImportedPluginDocument(id) {
+        return createSandboxedPluginDocument(await readImportedPluginFiles(id), id);
+    }
+
+    async function createLocalPluginDocument(record) {
+        const manifest = record.manifest;
+        const assetPaths = Array.from(new Set([manifest.entry, ...(manifest.assets || [])]));
+        if (assetPaths.length > MAX_IMPORTED_FILES) {
+            throw new Error(`The local plugin has more than ${MAX_IMPORTED_FILES} files.`);
+        }
+
+        const files = [];
+        let packageSize = 0;
+        for (const path of assetPaths) {
+            if (!isSafePluginAssetPath(path)) {
+                throw new Error(`The manifest has an unsafe local asset path: ${path}`);
+            }
+
+            const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+            const assetUrl = new URL(
+                `plugins/${encodeURIComponent(record.id)}/${encodedPath}`,
+                document.baseURI
+            );
+            const response = await fetch(assetUrl.href, { cache: "no-cache" });
+            if (!response.ok) {
+                throw new Error(`Local plugin asset "${path}" could not be read (HTTP ${response.status}).`);
+            }
+            const blob = await response.blob();
+            if (blob.size > MAX_IMPORTED_FILE_SIZE) {
+                throw new Error(`Local plugin asset "${path}" exceeds the ${MAX_IMPORTED_FILE_SIZE / (1024 * 1024)} MiB file limit.`);
+            }
+            packageSize += blob.size;
+            if (packageSize > MAX_IMPORTED_PACKAGE_SIZE) {
+                throw new Error(`The local plugin exceeds the ${MAX_IMPORTED_PACKAGE_SIZE / (1024 * 1024)} MiB package limit.`);
+            }
+
+            files.push({
+                pluginId: record.id,
+                path,
+                blob
+            });
+        }
+
+        return createSandboxedPluginDocument(files, record.id);
+    }
+
+    async function readPluginRecord(id, importedPackage) {
+        let manifest;
+        let pluginFolderUrl;
+        if (importedPackage) {
+            manifest = importedPackage.manifest;
+            pluginFolderUrl = new URL(`plugins/imported/${encodeURIComponent(id)}/`, document.baseURI);
+        } else {
+            const manifestUrl = new URL(`plugins/${id}/manifest.json`, document.baseURI);
+            const response = await fetch(manifestUrl.href, { cache: "no-cache" });
+            if (!response.ok) {
+                throw new Error(`Manifest request failed with HTTP ${response.status}.`);
+            }
+            manifest = await response.json();
+            pluginFolderUrl = new URL(`plugins/${id}/`, document.baseURI);
+        }
+
+        if (!isRecord(manifest) || typeof manifest.id !== "string" ||
+            !PLUGIN_ID_PATTERN.test(manifest.id)) {
+            throw new Error("The plugin manifest contains an invalid ID.");
+        }
+        validateManifest(manifest, id);
+
+        const entryUrl = new URL(manifest.entry, pluginFolderUrl);
+        if (entryUrl.origin !== window.location.origin ||
+            !entryUrl.pathname.startsWith(pluginFolderUrl.pathname)) {
+            throw new Error("The plugin entry must remain inside its own folder.");
+        }
+
+        const saved = getPluginPreferences(id);
+        const grants = saved.grants.filter((permission) =>
+            manifest.permissions.includes(permission) &&
+            Object.prototype.hasOwnProperty.call(SUPPORTED_PERMISSIONS, permission)
+        );
+
+        return {
+            id,
+            manifest,
+            entryUrl: entryUrl.href,
+            imported: Boolean(importedPackage),
+            saved: { enabled: saved.enabled, grants },
+            card: null,
+            statusElement: null,
+            workspaceFrameContainer: null,
+            permissionInputs: [],
+            enableButton: null,
+            revokeButton: null,
+            navigationButton: null,
+            navigationStatusElement: null,
+            navigationItemElement: null,
+            navigationToggleElement: null
+        };
+    }
+
+    function updateRecordControls(record) {
+        const saved = getPluginPreferences(record.id);
+        record.permissionInputs.forEach((input) => {
+            input.disabled = saved.enabled;
+        });
+
+        record.enableButton.textContent = saved.enabled ? "Disable" : "Enable";
+        const missingGrant = record.manifest.permissions.some((permission) =>
+            !record.permissionInputs.some((input) =>
+                input.value === permission && input.checked
+            )
+        );
+        record.enableButton.disabled = !saved.enabled && missingGrant;
+        record.revokeButton.hidden = saved.grants.length === 0;
+        updateNavigationEntry(record);
+        renderChatBarButtons();
+    }
+
+    function renderPluginRecord(record) {
+        const card = document.createElement("article");
+        card.className = "plugin-card";
+        record.card = card;
+
+        const heading = document.createElement("h4");
+        heading.className = "plugin-card-title";
+        heading.textContent = record.manifest ? record.manifest.name : record.id;
+        card.appendChild(heading);
+
+        if (record.error) {
+            const description = document.createElement("p");
+            description.className = "plugin-card-description";
+            description.textContent = "This plugin could not be loaded and will not run.";
+            card.appendChild(description);
+
+            record.statusElement = document.createElement("p");
+            record.statusElement.className = "plugin-status is-error";
+            record.statusElement.setAttribute("role", "status");
+            record.statusElement.textContent = record.error;
+            card.appendChild(record.statusElement);
+            return card;
+        }
+
+        const description = document.createElement("p");
+        description.className = "plugin-card-description";
+        description.textContent = record.manifest.description;
+        card.appendChild(description);
+
+        const permissionHeading = document.createElement("p");
+        permissionHeading.className = "plugin-permissions-heading";
+        permissionHeading.textContent = "Requested permissions";
+        card.appendChild(permissionHeading);
+
+        const permissions = document.createElement("div");
+        permissions.className = "plugin-permissions";
+        record.permissionInputs = [];
+
+        if (record.manifest.permissions.length === 0) {
+            const none = document.createElement("p");
+            none.className = "plugin-permission-empty";
+            none.textContent = "No host permissions requested.";
+            permissions.appendChild(none);
+        }
+
+        record.manifest.permissions.forEach((permission) => {
+            const label = document.createElement("label");
+            label.className = "plugin-permission";
+
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.value = permission;
+            checkbox.checked = getPluginPreferences(record.id).grants.includes(permission);
+            checkbox.setAttribute("aria-label", `Allow ${permission}`);
+            checkbox.addEventListener("change", () => updateRecordControls(record));
+
+            const descriptionText = document.createElement("span");
+            descriptionText.textContent = `${permission}: ${SUPPORTED_PERMISSIONS[permission]}`;
+
+            label.append(checkbox, descriptionText);
+            permissions.appendChild(label);
+            record.permissionInputs.push(checkbox);
+        });
+        card.appendChild(permissions);
+
+        record.statusElement = document.createElement("p");
+        record.statusElement.className = "plugin-status";
+        record.statusElement.setAttribute("role", "status");
+        record.statusElement.textContent = getPluginPreferences(record.id).enabled
+            ? "Starting..."
+            : "Disabled";
+        card.appendChild(record.statusElement);
+
+        const actions = document.createElement("div");
+        actions.className = "plugin-card-actions";
+
+        record.enableButton = document.createElement("button");
+        record.enableButton.type = "button";
+        record.enableButton.className = "plugin-action-btn";
+        record.enableButton.addEventListener("click", () => togglePlugin(record));
+        actions.appendChild(record.enableButton);
+
+        record.revokeButton = document.createElement("button");
+        record.revokeButton.type = "button";
+        record.revokeButton.className = "plugin-action-btn plugin-revoke-btn";
+        record.revokeButton.textContent = "Revoke permissions";
+        record.revokeButton.addEventListener("click", () => revokePluginPermissions(record));
+        actions.appendChild(record.revokeButton);
+        card.appendChild(actions);
+
+        updateRecordControls(record);
+        return card;
+    }
+
+    function togglePlugin(record) {
+        const previous = getPluginPreferences(record.id);
+        if (previous.enabled) {
+            preferences.plugins[record.id] = {
+                enabled: false,
+                grants: previous.grants.slice()
+            };
+            if (!savePreferences()) {
+                preferences.plugins[record.id] = previous;
+                return;
+            }
+
+            stopPlugin(record.id);
+            updateRecordControls(record);
+            setRecordStatus(record, "Disabled.", false);
+            return;
+        }
+
+        const grants = record.permissionInputs
+            .filter((input) => input.checked)
+            .map((input) => input.value);
+        const missing = record.manifest.permissions.filter((permission) => !grants.includes(permission));
+        if (missing.length > 0) {
+            setRecordStatus(record, "Grant each requested permission before enabling.", true);
+            return;
+        }
+
+        preferences.plugins[record.id] = { enabled: true, grants };
+        if (!savePreferences()) {
+            preferences.plugins[record.id] = previous;
+            updateRecordControls(record);
+            return;
+        }
+
+        updateRecordControls(record);
+        startPlugin(record);
+    }
+
+    function revokePluginPermissions(record) {
+        const previous = getPluginPreferences(record.id);
+        preferences.plugins[record.id] = { enabled: false, grants: [] };
+        if (!savePreferences()) {
+            preferences.plugins[record.id] = previous;
+            return;
+        }
+
+        stopPlugin(record.id);
+        record.permissionInputs.forEach((input) => {
+            input.checked = false;
+        });
+        updateRecordControls(record);
+        setRecordStatus(record, "Permissions revoked. Plugin disabled.", false);
+    }
+
+    function createToken() {
+        if (!window.crypto || typeof window.crypto.getRandomValues !== "function") {
+            throw new Error("This browser cannot create a secure plugin session token.");
+        }
+
+        const bytes = new Uint8Array(24);
+        window.crypto.getRandomValues(bytes);
+        return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
+
+    function sendToPlugin(instance, type, extra) {
+        const target = instance.frame.contentWindow;
+        if (!target) {
+            return false;
+        }
+
+        target.postMessage({
+            channel: CHANNEL,
+            type,
+            pluginId: instance.record.id,
+            apiVersion: API_VERSION,
+            token: instance.token,
+            ...extra
+        }, "*");
+        return true;
+    }
+
+    function restoreChatBarInput(instance) {
+        const pendingInput = instance.pendingChatBarInput;
+        instance.pendingChatBarInput = "";
+        if (!pendingInput || activeChatBarPluginId !== instance.record.id || messageInput.value) {
+            return;
+        }
+
+        messageInput.value = pendingInput;
+        messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    function submitChatBarMessage(input) {
+        if (!activeChatBarPluginId) return false;
+
+        const record = records.find((item) => item.id === activeChatBarPluginId);
+        if (!record || !getPluginPreferences(activeChatBarPluginId).enabled) {
+            setChatBarMode("", "Enable the selected plugin in Settings before using it.", true, false);
+            return true;
+        }
+        if (typeof input !== "string" || !input.trim()) {
+            setComposerStatus("Enter an idea before sending it to the plugin.", true);
+            return true;
+        }
+        if (input.length > MAX_CHATBAR_INPUT_LENGTH) {
+            setComposerStatus(
+                `Keep the idea under ${MAX_CHATBAR_INPUT_LENGTH.toLocaleString()} characters.`,
+                true
+            );
+            return true;
+        }
+
+        const instance = instances.get(record.id);
+        if (!instance || !instance.ready) {
+            setComposerStatus("The plugin is still starting. Wait a moment, then try again.", true);
+            return true;
+        }
+        if (instance.pendingChatBarRequestId) {
+            setComposerStatus("The plugin is still working on the previous idea.", true);
+            return true;
+        }
+
+        let requestId;
+        try {
+            requestId = createToken();
+        } catch (error) {
+            setComposerStatus(error.message, true);
+            return true;
+        }
+
+        instance.pendingChatBarRequestId = requestId;
+        instance.pendingChatBarInput = input.trim();
+        instance.chatBarTimeout = window.setTimeout(() => {
+            if (instance.pendingChatBarRequestId !== requestId) return;
+            instance.pendingChatBarRequestId = "";
+            instance.chatBarTimeout = 0;
+            restoreChatBarInput(instance);
+            if (activeChatBarPluginId === record.id) {
+                setComposerStatus(`${record.manifest.chatBar.label} did not respond. Try again.`, true);
+            }
+        }, CHATBAR_RESPONSE_TIMEOUT);
+
+        if (!sendToPlugin(instance, "host:chatbar:submit", { requestId, input: input.trim() })) {
+            window.clearTimeout(instance.chatBarTimeout);
+            instance.chatBarTimeout = 0;
+            instance.pendingChatBarRequestId = "";
+            restoreChatBarInput(instance);
+            setComposerStatus("The plugin could not be contacted. Try again.", true);
+            return true;
+        }
+
+        messageInput.value = "";
+        messageInput.style.height = "auto";
+        setComposerStatus(`${record.manifest.chatBar.label} is building your prompt...`, false);
+        return true;
+    }
+
+    function handleChatBarResult(instance, data) {
+        if (data.apiVersion !== API_VERSION || typeof data.requestId !== "string" ||
+            data.requestId !== instance.pendingChatBarRequestId) {
+            return;
+        }
+
+        window.clearTimeout(instance.chatBarTimeout);
+        instance.chatBarTimeout = 0;
+        instance.pendingChatBarRequestId = "";
+        if (typeof data.error === "string" && data.error.length > 0) {
+            restoreChatBarInput(instance);
+            setComposerStatus(data.error.trim().slice(0, 300) || "The plugin could not build a prompt.", true);
+            return;
+        }
+        if (typeof data.output !== "string" || !data.output.trim() ||
+            data.output.length > MAX_CHATBAR_OUTPUT_LENGTH) {
+            restoreChatBarInput(instance);
+            setComposerStatus("The plugin returned an invalid prompt. Open it from the Plugins menu to retry.", true);
+            return;
+        }
+
+        instance.pendingChatBarInput = "";
+        const label = instance.record.manifest.chatBar.label;
+        setChatBarMode("", "", false, false);
+        messageInput.value = data.output;
+        messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+        messageInput.focus();
+        setComposerStatus(`${label} returned a prompt. Review it in the composer; it has not been sent.`, false);
+    }
+
+    function stopPlugin(id) {
+        const instance = instances.get(id);
+        if (!instance) {
+            return;
+        }
+
+        window.clearTimeout(instance.readyTimeout);
+        window.clearTimeout(instance.chatBarTimeout);
+        restoreChatBarInput(instance);
+        instance.frame.remove();
+        instance.objectUrls.forEach((url) => URL.revokeObjectURL(url));
+        if (instance.record.workspaceFrameContainer) {
+            instance.record.workspaceFrameContainer.replaceChildren();
+            instance.record.workspaceFrameContainer.hidden = true;
+        }
+        instances.delete(id);
+    }
+
+    function getWorkspaceFrameContainer(record) {
+        if (!record.workspaceFrameContainer) {
+            const container = document.createElement("div");
+            container.className = "plugin-workspace-frame-slot";
+            container.hidden = true;
+            workspaceFrameHost.appendChild(container);
+            record.workspaceFrameContainer = container;
+        }
+
+        return record.workspaceFrameContainer;
+    }
+
+    function openPlugin(id) {
+        const record = records.find((item) => item.id === id);
+        if (!record) {
+            return false;
+        }
+
+        if (selectedPluginId && selectedPluginId !== id) {
+            records.forEach((item) => {
+                if (item.workspaceFrameContainer) {
+                    item.workspaceFrameContainer.hidden = item.id !== id;
+                }
+            });
+        }
+
+        selectedPluginId = id;
+        workspaceTitleElement.textContent = record.manifest ? record.manifest.name : record.id;
+        workspaceDescriptionElement.textContent = record.manifest
+            ? record.manifest.description
+            : "This plugin is listed but could not be loaded.";
+        workspaceStatusElement.textContent = record.statusElement
+            ? record.statusElement.textContent
+            : "";
+        workspaceStatusElement.classList.toggle(
+            "is-error",
+            Boolean(record.statusElement && record.statusElement.classList.contains("is-error"))
+        );
+        workspaceNoticeElement.hidden = true;
+        records.forEach((item) => {
+            if (item.workspaceFrameContainer) {
+                item.workspaceFrameContainer.hidden = item.id !== id;
+            }
+        });
+        workspaceFrameHost.hidden = false;
+        onWorkspaceChange(true);
+        records.forEach(updateNavigationEntry);
+
+        if (record.error) {
+            workspaceStatusElement.textContent = record.error;
+            workspaceStatusElement.classList.add("is-error");
+            showWorkspaceNotice(record.error, false);
+            return true;
+        }
+
+        if (!getPluginPreferences(record.id).enabled) {
+            setRecordStatus(record, "Disabled.", false);
+            return true;
+        }
+
+        if (!instances.has(id)) {
+            startPlugin(record);
+        }
+        if (instances.has(id)) {
+            getWorkspaceFrameContainer(record).hidden = false;
+            workspaceNoticeElement.hidden = true;
+            workspaceFrameHost.hidden = false;
+        } else if (workspaceNoticeElement.hidden) {
+            showWorkspaceNotice("The plugin could not be started. Check its status in Settings.", true);
+        }
+        return true;
+    }
+
+    function closePluginWorkspace() {
+        records.forEach((record) => {
+            if (record.workspaceFrameContainer) {
+                record.workspaceFrameContainer.hidden = true;
+            }
+        });
+
+        selectedPluginId = "";
+        workspaceFrameHost.hidden = true;
+        workspaceNoticeElement.hidden = true;
+        workspaceStatusElement.textContent = "";
+        workspaceStatusElement.classList.remove("is-error");
+        records.forEach(updateNavigationEntry);
+        onWorkspaceChange(false);
+    }
+
+    function failPlugin(instance, message) {
+        const record = instance.record;
+        stopPlugin(record.id);
+
+        const saved = getPluginPreferences(record.id);
+        preferences.plugins[record.id] = {
+            enabled: false,
+            grants: saved.grants.slice()
+        };
+        savePreferences();
+        updateRecordControls(record);
+        setRecordStatus(record, message, true);
+    }
+
+    function startPlugin(record) {
+        if (instances.has(record.id)) {
+            return;
+        }
+
+        if (!navigator.onLine && window.location.protocol !== "file:" && !record.imported) {
+            setRecordStatus(record, "Offline. Reconnect to load this plugin.", true);
+            return;
+        }
+
+        const saved = getPluginPreferences(record.id);
+        const missing = record.manifest.permissions.filter((permission) =>
+            !saved.grants.includes(permission)
+        );
+        if (!saved.enabled || missing.length > 0) {
+            setRecordStatus(record, "Disabled until all requested permissions are granted.", true);
+            return;
+        }
+
+        let token;
+        try {
+            token = createToken();
+        } catch (error) {
+            setRecordStatus(record, error.message, true);
+            return;
+        }
+
+        const frame = document.createElement("iframe");
+        frame.className = "plugin-frame";
+        frame.title = `${record.manifest.name} plugin`;
+        frame.setAttribute("sandbox", "allow-scripts");
+        frame.setAttribute("referrerpolicy", "no-referrer");
+
+        const instance = {
+            record,
+            frame,
+            token,
+            connected: false,
+            ready: false,
+            sourceAssigned: false,
+            readyTimeout: 0,
+            objectUrls: [],
+            pendingChatBarRequestId: "",
+            pendingChatBarInput: "",
+            chatBarTimeout: 0
+        };
+        instances.set(record.id, instance);
+
+        frame.addEventListener("load", () => {
+            if (!instance.sourceAssigned) {
+                return;
+            }
+            if (instance.connected) {
+                failPlugin(instance, "Plugin frame navigated unexpectedly and was stopped.");
+                return;
+            }
+
+            instance.connected = true;
+            if (!sendToPlugin(instance, "host:connect", {})) {
+                failPlugin(instance, "The plugin frame could not be contacted.");
+            }
+        });
+        frame.addEventListener("error", () => {
+            failPlugin(instance, "The plugin frame failed to load.");
+        });
+
+        const workspaceContainer = getWorkspaceFrameContainer(record);
+        workspaceContainer.replaceChildren(frame);
+        workspaceContainer.hidden = selectedPluginId !== record.id;
+        if (selectedPluginId === record.id) {
+            workspaceFrameHost.hidden = false;
+            workspaceNoticeElement.hidden = true;
+        }
+        setRecordStatus(record, "Starting...", false);
+
+        const loadFrame = (source, objectUrls) => {
+            if (!instances.has(record.id)) {
+                objectUrls.forEach((url) => URL.revokeObjectURL(url));
+                return;
+            }
+            instance.objectUrls = objectUrls;
+            instance.sourceAssigned = true;
+            frame.src = source;
+            instance.readyTimeout = window.setTimeout(() => {
+                if (!instance.ready && instances.has(record.id)) {
+                    failPlugin(instance, "The plugin did not complete its handshake in time.");
+                }
+            }, 8000);
+        };
+
+        if (record.imported) {
+            createImportedPluginDocument(record.id)
+                .then(({ url, objectUrls }) => loadFrame(url, objectUrls))
+                .catch((error) => failPlugin(instance, `Could not prepare imported plugin: ${error.message}`));
+        } else if (window.location.protocol === "file:") {
+            createLocalPluginDocument(record)
+                .then(({ url, objectUrls }) => loadFrame(url, objectUrls))
+                .catch((error) => failPlugin(
+                    instance,
+                    `Could not prepare local plugin: ${error.message} Add every referenced file to manifest.assets.`
+                ));
+        } else {
+            loadFrame(record.entryUrl, []);
+        }
+    }
+
+    function showNotification(record, message) {
+        if (!notificationRegion) {
+            return false;
+        }
+
+        const toast = document.createElement("div");
+        toast.className = "plugin-toast";
+
+        const title = document.createElement("strong");
+        title.textContent = record.manifest.name;
+
+        const content = document.createElement("span");
+        content.textContent = message;
+
+        toast.append(title, content);
+        notificationRegion.appendChild(toast);
+        window.setTimeout(() => toast.remove(), 5000);
+        return true;
+    }
+
+    function respondToPlugin(instance, requestId, result, errorMessage) {
+        sendToPlugin(instance, "host:response", {
+            requestId,
+            ok: !errorMessage,
+            ...(errorMessage ? { error: errorMessage } : { result })
+        });
+    }
+
+    function handlePluginRequest(instance, data) {
+        if (typeof data.requestId !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(data.requestId)) {
+            return;
+        }
+        if (!instance.ready) {
+            respondToPlugin(instance, data.requestId, null, "The plugin is not connected.");
+            return;
+        }
+        if (data.method !== "notify") {
+            respondToPlugin(instance, data.requestId, null, "This host API method is not supported.");
+            return;
+        }
+
+        const saved = getPluginPreferences(instance.record.id);
+        if (!saved.enabled || !saved.grants.includes("notifications") ||
+            !instance.record.manifest.permissions.includes("notifications")) {
+            respondToPlugin(instance, data.requestId, null, "The notifications permission is not granted.");
+            return;
+        }
+
+        const params = isRecord(data.params) ? data.params : {};
+        if (typeof params.message !== "string" || params.message.trim().length === 0 ||
+            params.message.length > 240) {
+            respondToPlugin(instance, data.requestId, null, "Notification text must be 1-240 characters.");
+            return;
+        }
+
+        const shown = showNotification(instance.record, params.message.trim());
+        if (!shown) {
+            respondToPlugin(instance, data.requestId, null, "The host notification area is unavailable.");
+            return;
+        }
+        respondToPlugin(instance, data.requestId, { shown: true }, "");
+    }
+
+    function handlePluginMessage(event) {
+        const instance = Array.from(instances.values())
+            .find((candidate) => candidate.frame.contentWindow === event.source);
+        if (!instance || !isRecord(event.data)) {
+            return;
+        }
+
+        let serialized;
+        try {
+            serialized = JSON.stringify(event.data);
+        } catch (error) {
+            console.warn("Ignored an unserializable plugin message.", error);
+            return;
+        }
+        const messageLimit = isRecord(event.data) && event.data.type === "plugin:chatbar:result"
+            ? MAX_CHATBAR_OUTPUT_LENGTH + 2048
+            : MAX_MESSAGE_LENGTH;
+        if (!serialized || serialized.length > messageLimit) {
+            console.warn(`Ignored an oversized message from plugin "${instance.record.id}".`);
+            return;
+        }
+
+        const data = event.data;
+        if (data.channel !== CHANNEL || data.pluginId !== instance.record.id ||
+            data.token !== instance.token) {
+            return;
+        }
+
+        if (data.type === "plugin:ready") {
+            if (instance.ready || data.apiVersion !== API_VERSION) {
+                failPlugin(instance, "The plugin used an invalid or unsupported handshake.");
+                return;
+            }
+
+            instance.ready = true;
+            window.clearTimeout(instance.readyTimeout);
+            sendToPlugin(instance, "host:connected", {});
+            setRecordStatus(instance.record, "Running.", false);
+            return;
+        }
+
+        if (data.type === "plugin:chatbar:result") {
+            if (instance.ready) {
+                handleChatBarResult(instance, data);
+            }
+            return;
+        }
+
+        if (data.type === "plugin:request") {
+            handlePluginRequest(instance, data);
+        }
+    }
+
+    function getImportedPluginFiles(fileList) {
+        if (!fileList || fileList.length === 0) {
+            throw new Error("Choose a plugin folder to import.");
+        }
+        if (fileList.length > MAX_IMPORTED_FILES) {
+            throw new Error(`A plugin folder can contain at most ${MAX_IMPORTED_FILES} files.`);
+        }
+
+        const files = [];
+        const paths = new Set();
+        let rootFolder = "";
+        let totalSize = 0;
+        Array.from(fileList).forEach((file) => {
+            const relativePath = file.webkitRelativePath;
+            if (typeof relativePath !== "string" || relativePath.length === 0) {
+                throw new Error("This browser cannot read folder paths. Use a current Chromium-based browser.");
+            }
+
+            const segments = relativePath.split("/");
+            if (segments.length < 2 || !segments[0]) {
+                throw new Error("Select the plugin folder itself, not individual files.");
+            }
+            if (!rootFolder) {
+                rootFolder = segments[0];
+            } else if (segments[0] !== rootFolder) {
+                throw new Error("Select one plugin folder at a time.");
+            }
+
+            const pathSegments = segments.slice(1);
+            if (pathSegments.some((segment) =>
+                !segment || segment === "." || segment === ".." ||
+                segment.includes("\\") || segment.includes("\0")
+            )) {
+                throw new Error("The plugin folder contains an unsafe file path.");
+            }
+
+            const path = pathSegments.join("/");
+            if (path.length > 512 || paths.has(path)) {
+                throw new Error("The plugin folder contains an invalid or duplicate file path.");
+            }
+            if (file.size > MAX_IMPORTED_FILE_SIZE) {
+                throw new Error(`A plugin file exceeds the ${MAX_IMPORTED_FILE_SIZE / (1024 * 1024)} MB per-file limit.`);
+            }
+
+            totalSize += file.size;
+            if (totalSize > MAX_IMPORTED_PACKAGE_SIZE) {
+                throw new Error(`A plugin folder cannot exceed ${MAX_IMPORTED_PACKAGE_SIZE / (1024 * 1024)} MB.`);
+            }
+
+            paths.add(path);
+            files.push({ path, file });
+        });
+
+        return { files, paths };
+    }
+
+    async function importPluginFolder(fileList) {
+        if (isImporting) return;
+
+        isImporting = true;
+        importButton.disabled = true;
+        reloadButton.disabled = true;
+        setManagerStatus("Reading plugin folder...", false);
+        let storedId = "";
+
+        try {
+            const selected = getImportedPluginFiles(fileList);
+            const manifestFile = selected.files.find((item) => item.path === "manifest.json");
+            if (!manifestFile) {
+                throw new Error("The selected folder must contain manifest.json at its root.");
+            }
+
+            let manifest;
+            try {
+                manifest = JSON.parse(await manifestFile.file.text());
+            } catch (error) {
+                throw new Error(`manifest.json is not valid JSON: ${error.message}`);
+            }
+            if (!isRecord(manifest) || typeof manifest.id !== "string" ||
+                !PLUGIN_ID_PATTERN.test(manifest.id)) {
+                throw new Error("The plugin manifest must contain a valid lowercase plugin ID.");
+            }
+            validateManifest(manifest, manifest.id);
+            if (!selected.paths.has(manifest.entry)) {
+                throw new Error(`The plugin entry file "${manifest.entry}" is missing.`);
+            }
+
+            const registry = await readPluginRegistry();
+            registeredPluginIds = new Set(registry.plugins);
+            if (registeredPluginIds.has(manifest.id)) {
+                throw new Error(`A built-in plugin already uses the ID "${manifest.id}".`);
+            }
+
+            const importedPackages = await readImportedPluginPackages();
+            if (importedPackages.length >= MAX_IMPORTED_PLUGINS) {
+                throw new Error(`You can import up to ${MAX_IMPORTED_PLUGINS} plugin folders.`);
+            }
+            if (importedPackages.some((plugin) => plugin && plugin.id === manifest.id)) {
+                throw new Error(`A plugin with the ID "${manifest.id}" is already imported.`);
+            }
+
+            await storeImportedPluginPackage(manifest, selected.files);
+            storedId = manifest.id;
+
+            const preparedDocument = await createImportedPluginDocument(manifest.id);
+            preparedDocument.objectUrls.forEach((url) => URL.revokeObjectURL(url));
+
+            const previousPreferences = preferences.plugins[manifest.id];
+            preferences.plugins[manifest.id] = { enabled: false, grants: [] };
+            if (!savePreferences()) {
+                if (previousPreferences) preferences.plugins[manifest.id] = previousPreferences;
+                else delete preferences.plugins[manifest.id];
+                throw new Error("The plugin was not imported because its disabled state could not be saved.");
+            }
+
+            await reloadPlugins();
+            const importedRecord = records.find((record) => record.id === manifest.id);
+            if (!importedRecord || importedRecord.error) {
+                throw new Error("The plugin was saved but could not be added to the plugin list.");
+            }
+            setManagerStatus(
+                `Imported ${manifest.name}. It is disabled until you review its permissions.`,
+                false
+            );
+        } catch (error) {
+            if (storedId) {
+                try {
+                    await removeImportedPluginPackage(storedId);
+                } catch (cleanupError) {
+                    error = new Error(`${error.message} Cleanup failed: ${cleanupError.message}`);
+                }
+            }
+            setManagerStatus(`Import failed: ${error.message}`, true);
+        } finally {
+            isImporting = false;
+            importInput.value = "";
+            importButton.disabled = isLoading;
+            reloadButton.disabled = isLoading;
+        }
+    }
+
+    async function reloadPlugins() {
+        if (isLoading) {
+            return;
+        }
+
+        isLoading = true;
+        navigationElement.setAttribute("aria-busy", "true");
+        if (records.length === 0) {
+            setPluginNavigationMessage("Loading plugins...", true);
+        }
+        reloadButton.disabled = true;
+        importButton.disabled = true;
+        let importedPackages = [];
+        const importWarnings = [];
+        try {
+            importedPackages = await readImportedPluginPackages();
+        } catch (error) {
+            importWarnings.push(`Imported plugin storage is unavailable: ${error.message}`);
+        }
+
+        instances.forEach((instance, id) => stopPlugin(id));
+        workspaceFrameHost.replaceChildren();
+        records = [];
+        listElement.replaceChildren();
+        navigationElement.replaceChildren();
+        setManagerStatus("Loading plugin registry...", false);
+
+        try {
+            const registry = await readPluginRegistry();
+            registeredPluginIds = new Set(registry.plugins);
+
+            for (const id of registry.plugins) {
+                try {
+                    records.push(await readPluginRecord(id));
+                } catch (error) {
+                    records.push({
+                        id,
+                        error: navigator.onLine
+                            || window.location.protocol === "file:"
+                            ? error.message
+                            : "Offline. Reconnect to load this plugin.",
+                        manifest: null
+                    });
+                }
+            }
+
+            if (importedPackages.length > MAX_IMPORTED_PLUGINS) {
+                importWarnings.push(`Only the first ${MAX_IMPORTED_PLUGINS} imported plugins can be loaded.`);
+                importedPackages = importedPackages.slice(0, MAX_IMPORTED_PLUGINS);
+            }
+            for (const plugin of importedPackages) {
+                if (!isRecord(plugin) || typeof plugin.id !== "string" ||
+                    !PLUGIN_ID_PATTERN.test(plugin.id)) {
+                    importWarnings.push("An imported plugin has invalid local metadata and was skipped.");
+                    continue;
+                }
+                if (registeredPluginIds.has(plugin.id)) {
+                    importWarnings.push(`Imported plugin "${plugin.id}" conflicts with a built-in plugin and was skipped.`);
+                    continue;
+                }
+                try {
+                    records.push(await readPluginRecord(plugin.id, plugin));
+                } catch (error) {
+                    records.push({
+                        id: plugin.id,
+                        error: error.message,
+                        manifest: null
+                    });
+                }
+            }
+
+            records.forEach((record) => listElement.appendChild(renderPluginRecord(record)));
+            renderPluginNavigation();
+
+            if (preferencesWarning) {
+                setManagerStatus(preferencesWarning, true);
+            } else {
+                const unavailable = records.filter((record) => record.error).length;
+                const suffix = unavailable > 0 ? ` ${unavailable} unavailable.` : "";
+                const importWarning = importWarnings.length > 0 ? ` ${importWarnings.join(" ")}` : "";
+                setManagerStatus(
+                    `${records.length} plugin${records.length === 1 ? "" : "s"} available.${suffix}${importWarning}`,
+                    importWarnings.length > 0
+                );
+            }
+
+            records.forEach((record) => {
+                if (!record.error && getPluginPreferences(record.id).enabled) {
+                    startPlugin(record);
+                }
+            });
+            if (selectedPluginId) {
+                if (records.some((record) => record.id === selectedPluginId)) {
+                    openPlugin(selectedPluginId);
+                } else {
+                    workspaceTitleElement.textContent = "Plugin unavailable";
+                    workspaceDescriptionElement.textContent = "";
+                    workspaceStatusElement.textContent = "This plugin is no longer listed in the registry.";
+                    workspaceStatusElement.classList.add("is-error");
+                    showWorkspaceNotice("This plugin is no longer listed in the registry.", false);
+                    onWorkspaceChange(true);
+                }
+            }
+        } catch (error) {
+            const message = navigator.onLine || window.location.protocol === "file:"
+                ? error.message
+                : "Offline. Reconnect and reload plugins.";
+            setManagerStatus(`Plugins could not be loaded: ${message}`, true);
+            setPluginNavigationMessage(`Plugins could not be loaded: ${message}`, false);
+            if (selectedPluginId) {
+                workspaceStatusElement.textContent = message;
+                workspaceStatusElement.classList.add("is-error");
+                showWorkspaceNotice(message, false);
+            }
+        } finally {
+            reloadButton.disabled = false;
+            importButton.disabled = isImporting;
+            isLoading = false;
+            if (reloadQueued && (navigator.onLine || window.location.protocol === "file:")) {
+                reloadQueued = false;
+                reloadPlugins();
+            }
+        }
+    }
+
+    function handleOnline() {
+        if (isLoading) {
+            reloadQueued = true;
+            return;
+        }
+
+        reloadPlugins();
+    }
+
+    function initialize(options) {
+        if (isInitialized) {
+            return;
+        }
+
+        listElement = options.listElement;
+        statusElement = options.statusElement;
+        reloadButton = options.reloadButton;
+        importButton = options.importButton;
+        importInput = options.importInput;
+        notificationRegion = options.notificationRegion;
+        navigationElement = options.navigationElement;
+        workspaceTitleElement = options.workspaceTitleElement;
+        workspaceDescriptionElement = options.workspaceDescriptionElement;
+        workspaceStatusElement = options.workspaceStatusElement;
+        workspaceNoticeElement = options.workspaceNoticeElement;
+        workspaceNoticeTextElement = options.workspaceNoticeTextElement;
+        workspaceNoticeSettingsButton = options.workspaceNoticeSettingsButton;
+        workspaceFrameHost = options.workspaceFrameHost;
+        chatBarElement = options.chatBarElement;
+        messageInput = options.messageInput;
+        sendButton = options.sendButton;
+        composerStatusElement = options.composerStatusElement;
+        defaultComposerPlaceholder = messageInput ? messageInput.placeholder : "";
+        onWorkspaceChange = options.onWorkspaceChange;
+        onOpenSettings = options.onOpenSettings;
+
+        if (!listElement || !statusElement || !reloadButton || !importButton || !importInput ||
+            !navigationElement ||
+            !workspaceTitleElement || !workspaceDescriptionElement || !workspaceStatusElement ||
+            !workspaceNoticeElement || !workspaceNoticeTextElement ||
+            !workspaceNoticeSettingsButton || !workspaceFrameHost ||
+            !chatBarElement || !messageInput || !sendButton || !composerStatusElement ||
+            typeof onWorkspaceChange !== "function" || typeof onOpenSettings !== "function") {
+            throw new Error("Plugin manager elements are missing from the page.");
+        }
+
+        isInitialized = true;
+        try {
+            preferences = readPreferences();
+        } catch (error) {
+            preferences = { version: 1, plugins: {} };
+            preferencesWarning = `${error.message} Review permissions and enable plugins again.`;
+        }
+
+        window.addEventListener("message", handlePluginMessage);
+        window.addEventListener("online", handleOnline);
+        reloadButton.addEventListener("click", reloadPlugins);
+        importButton.addEventListener("click", () => importInput.click());
+        importInput.addEventListener("change", () => importPluginFolder(importInput.files));
+        workspaceNoticeSettingsButton.addEventListener("click", onOpenSettings);
+        setPluginNavigationMessage("Loading plugins...", true);
+        reloadPlugins();
+    }
+
+    window.ChatPluginHost = Object.freeze({ initialize, closePluginWorkspace, submitChatBarMessage });
+})();

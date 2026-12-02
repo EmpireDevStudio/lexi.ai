@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Hello, Cat Chat</title>
+  <link rel="stylesheet" href="./plugin.css">
+  <script src="./plugin.js" defer></script>
+</head>
+<body>
+  <main class="plugin">
+    <p class="plugin-label">EXAMPLE PLUGIN</p>
+    <h1>Hello from the plugin folder</h1>
+    <p>This panel runs in an isolated frame. It can only use host capabilities you approve.</p>
+    <button id="notifyButton" type="button" disabled>Send a test notification</button>
+    <p id="pluginStatus" class="plugin-status" role="status" aria-live="polite">Waiting for the host...</p>
+  </main>
+</body>
+</html>

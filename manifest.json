@@ -1,0 +1,17 @@
+{
+  "name": "Three-Cat Chat",
+  "short_name": "CatChat",
+  "description": "Ultra-thin minimal chat interface with 3D orbiting cats background.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#fdf8f2",
+  "theme_color": "#fbf5ee",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%23fdf8f2'/%3E%3Ccircle cx='64' cy='42' r='18' fill='%23e69a50'/%3E%3Ccircle cx='42' cy='80' r='18' fill='%232b2625'/%3E%3Ccircle cx='86' cy='80' r='18' fill='%233f2f28'/%3E%3C/svg%3E",
+      "sizes": "128x128",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
