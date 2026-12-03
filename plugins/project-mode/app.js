@@ -711,11 +711,15 @@
     elements.providerList.replaceChildren();
     elements.modelList.replaceChildren();
     if (!catalog.length) {
-      const empty = document.createElement("p");
-      empty.className = "pm-popover-empty";
-      empty.textContent = "No enabled, ready provider plugin with chat-capable models was found.";
-      elements.providerList.appendChild(empty);
-      elements.modelList.appendChild(empty.cloneNode(true));
+      const providerEmpty = document.createElement("p");
+      providerEmpty.className = "pm-popover-empty";
+      providerEmpty.textContent = "No chat providers are enabled and ready. Enable one in Plugins > Manage plugins.";
+      elements.providerList.appendChild(providerEmpty);
+
+      const modelEmpty = document.createElement("p");
+      modelEmpty.className = "pm-popover-empty";
+      modelEmpty.textContent = "Models will appear here after a chat provider is enabled and ready.";
+      elements.modelList.appendChild(modelEmpty);
       return;
     }
 
@@ -735,9 +739,12 @@
       const name = document.createElement("span");
       name.textContent = provider.name;
       button.appendChild(name);
-      button.addEventListener("click", () => {
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
         popoverProviderId = provider.id;
         renderProviderPicker();
+        const firstModel = elements.modelList.querySelector(".pm-model-option");
+        if (firstModel) firstModel.focus();
       });
       elements.providerList.appendChild(button);
     });
@@ -2410,7 +2417,7 @@
     elements.sideModelButton.addEventListener("click", () => openModelPopover(elements.sideModelButton));
     elements.closeModelPopover.addEventListener("click", closeModelPopover);
     document.addEventListener("keydown", handleGlobalKeydown);
-    document.addEventListener("click", handleGlobalClick);
+    document.addEventListener("click", handleGlobalClick, true);
     window.addEventListener("resize", positionModelPopover);
     window.addEventListener("scroll", positionModelPopover, true);
     if (window.visualViewport) {
@@ -2437,7 +2444,7 @@
     if (composer) composer.classList.remove("project-mode-active");
     if (messages) messages.querySelectorAll(".project-mode-glow").forEach((bubble) => bubble.classList.remove("project-mode-glow"));
     document.removeEventListener("keydown", handleGlobalKeydown);
-    document.removeEventListener("click", handleGlobalClick);
+    document.removeEventListener("click", handleGlobalClick, true);
     window.removeEventListener("resize", positionModelPopover);
     window.removeEventListener("scroll", positionModelPopover, true);
     if (window.visualViewport) {
