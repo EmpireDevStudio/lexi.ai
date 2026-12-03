@@ -6,6 +6,9 @@
   const MODEL_PATTERN = /^(?:gemini|gemma)-[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
   const KEY_MIN_LEN = 20;
   const KEY_MAX_LEN = 256;
+  const MAX_KEY_LABEL_LENGTH = 40;
+  const SAVED_STATE_KEY = "three_cat_gemini_rotator_state_v1";
+  const SAVED_STATE_VERSION = 1;
   const MAX_PROMPT_LEN = 12000;
   const MAX_CHAT_PROMPT_LEN = 180000;
   const MAX_OUTPUT_FILES = 100;
@@ -43,19 +46,24 @@
     "Use relative paths with forward slashes. For binary files, use a standard base64 string in \"base64\" instead of \"content\". Do not include ZIP bytes or Markdown fences. If no files are requested, answer normally as plain text."
   ].join(" ");
 
-  // In-memory state only (never written to storage, logs, or chat messages)
+  // API keys are never logged or added to chat; their persistence is controlled by the local-save option.
   let host = null;
   const keyPool = [];
   let nextKeyIndex = 0;
   let totalRequests = 0;
   let nextKeyId = 1;
   let requestInFlight = false;
+  let csvImportInProgress = false;
   let currentZipUrl = "";
 
   // DOM references
   const addKeyForm = document.getElementById("addKeyForm");
   const keyLabelInput = document.getElementById("keyLabelInput");
   const apiKeyInput = document.getElementById("apiKeyInput");
+  const keyCsvInput = document.getElementById("keyCsvInput");
+  const rememberKeysInput = document.getElementById("rememberKeysInput");
+  const storageStatus = document.getElementById("storageStatus");
+  const addKeyBtn = document.getElementById("addKeyBtn");
   const resetRotationBtn = document.getElementById("resetRotationBtn");
   const clearKeysBtn = document.getElementById("clearKeysBtn");
   const keyPoolEmpty = document.getElementById("keyPoolEmpty");
@@ -83,6 +91,11 @@
   function setStatus(message, isError) {
     statusLine.textContent = message;
     statusLine.classList.toggle("is-error", Boolean(isError));
+  }
+
+  function setStorageStatus(message, isError) {
+    storageStatus.textContent = message;
+    storageStatus.classList.toggle("is-error", Boolean(isError));
   }
 
   function clearZipDownload() {
@@ -319,7 +332,10 @@
     return { output: `${output}${warning}`, files, fileCount: fileOutput ? fileOutput.files.length : 0 };
   }
 
-  window.addEventListener("pagehide", clearZipDownload);
+  window.addEventListener("pagehide", () => {
+    savePersistentState();
+    clearZipDownload();
+  });
 
   function maskKey(key) {
     if (key.length <= 10) return "••••" + key.slice(-2);
@@ -332,6 +348,114 @@
       !/[^\x21-\x7e]/.test(key);
   }
 
+  function parseCsvRows(text) {
+    const source = text.replace(/^\uFEFF/, "");
+    const rows = [];
+    let fields = [];
+    let field = "";
+    let inQuotes = false;
+    let afterQuote = false;
+    let line = 1;
+    let rowStartLine = 1;
+
+    function finishRow() {
+      fields.push(field);
+      if (fields.some((value) => value.trim() !== "")) {
+        rows.push({ fields, line: rowStartLine });
+      }
+      fields = [];
+      field = "";
+      afterQuote = false;
+    }
+
+    for (let index = 0; index < source.length; index += 1) {
+      const character = source[index];
+      if (inQuotes) {
+        if (character === '"') {
+          if (source[index + 1] === '"') {
+            field += '"';
+            index += 1;
+          } else {
+            inQuotes = false;
+            afterQuote = true;
+          }
+        } else if (character === "\r" || character === "\n") {
+          if (character === "\r" && source[index + 1] === "\n") index += 1;
+          field += "\n";
+          line += 1;
+        } else {
+          field += character;
+        }
+        continue;
+      }
+
+      if (afterQuote) {
+        if (character === ",") {
+          fields.push(field);
+          field = "";
+          afterQuote = false;
+          continue;
+        }
+        if (character === "\r" || character === "\n") {
+          finishRow();
+          if (character === "\r" && source[index + 1] === "\n") index += 1;
+          line += 1;
+          rowStartLine = line;
+          continue;
+        }
+        if (character === " " || character === "\t") continue;
+        throw new Error(`Unexpected character after a quoted field on row ${rowStartLine}.`);
+      }
+
+      if (character === '"') {
+        if (field.length > 0) {
+          throw new Error(`Unexpected quote in an unquoted field on row ${rowStartLine}.`);
+        }
+        inQuotes = true;
+      } else if (character === ",") {
+        fields.push(field);
+        field = "";
+      } else if (character === "\r" || character === "\n") {
+        finishRow();
+        if (character === "\r" && source[index + 1] === "\n") index += 1;
+        line += 1;
+        rowStartLine = line;
+      } else {
+        field += character;
+      }
+    }
+
+    if (inQuotes) {
+      throw new Error(`Unclosed quoted field starting on row ${rowStartLine}.`);
+    }
+    if (field.length > 0 || fields.length > 0) finishRow();
+    return rows;
+  }
+
+  function normalizeCsvHeader(value) {
+    return value.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  }
+
+  function addKeyToPool(candidate, label) {
+    const key = candidate.trim();
+    if (!isValidApiKey(key)) return "invalid";
+    if (keyPool.some((item) => item.key === key)) return "duplicate";
+
+    const id = nextKeyId++;
+    const customLabel = typeof label === "string" ? label.trim() : "";
+    keyPool.push({
+      id,
+      label: customLabel ? customLabel.slice(0, MAX_KEY_LABEL_LENGTH) : `Key ${id}`,
+      key,
+      masked: maskKey(key),
+      requests: 0,
+      successes: 0,
+      errors: 0,
+      lastError: ""
+    });
+    return "added";
+  }
+
   function updateCounts() {
     systemCount.textContent = `${systemInstructionInput.value.length.toLocaleString()} / ${MAX_SYSTEM_LEN.toLocaleString()}`;
     promptCount.textContent = `${promptInput.value.length.toLocaleString()} / ${MAX_PROMPT_LEN.toLocaleString()}`;
@@ -341,9 +465,13 @@
     const hasKeys = keyPool.length > 0;
     keyPoolEmpty.hidden = hasKeys;
     keyPoolWrap.hidden = !hasKeys;
-    resetRotationBtn.disabled = !hasKeys || requestInFlight;
-    clearKeysBtn.disabled = !hasKeys || requestInFlight;
-    sendPromptBtn.disabled = requestInFlight;
+    resetRotationBtn.disabled = !hasKeys || requestInFlight || csvImportInProgress;
+    clearKeysBtn.disabled = !hasKeys || requestInFlight || csvImportInProgress;
+    sendPromptBtn.disabled = requestInFlight || csvImportInProgress;
+    addKeyBtn.disabled = requestInFlight || csvImportInProgress;
+    apiKeyInput.disabled = requestInFlight || csvImportInProgress;
+    keyLabelInput.disabled = requestInFlight || csvImportInProgress;
+    keyCsvInput.disabled = requestInFlight || csvImportInProgress;
 
     if (!hasKeys) {
       keyList.replaceChildren();
@@ -358,7 +486,7 @@
     const nextEntry = keyPool[nextKeyIndex];
     rotationSummary.textContent =
       `${keyPool.length} key${keyPool.length === 1 ? "" : "s"} in rotation · ` +
-      `${totalRequests} total request${totalRequests === 1 ? "" : "s"} · ` +
+      `${totalRequests} total request attempt${totalRequests === 1 ? "" : "s"} · ` +
       `Next up: ${nextEntry.label} (${nextEntry.masked})`;
 
     keyList.replaceChildren();
@@ -397,7 +525,7 @@
           ? " · Last call succeeded"
           : "";
       stats.textContent =
-        `Requests: ${entry.requests} (${entry.successes} ok, ${entry.errors} failed)${statusSuffix}`;
+        `Attempts: ${entry.requests} (${entry.successes} succeeded, ${entry.errors} failed)${statusSuffix}`;
 
       info.append(titleRow, stats);
 
@@ -405,10 +533,10 @@
       removeBtn.type = "button";
       removeBtn.className = "danger-button";
       removeBtn.textContent = "Remove";
-      removeBtn.disabled = requestInFlight;
+      removeBtn.disabled = requestInFlight || csvImportInProgress;
       removeBtn.setAttribute("aria-label", `Remove ${entry.label}`);
       removeBtn.addEventListener("click", () => {
-        if (requestInFlight) return;
+        if (requestInFlight || csvImportInProgress) return;
         keyPool.splice(index, 1);
         if (keyPool.length === 0) {
           nextKeyIndex = 0;
@@ -418,12 +546,171 @@
           nextKeyIndex = 0;
         }
         renderKeyPool();
+        savePersistentState();
         setStatus(`Removed ${entry.label} from memory.`, false);
       });
 
       li.append(info, removeBtn);
       keyList.appendChild(li);
     });
+  }
+
+  function savePersistentState() {
+    const rememberKeys = rememberKeysInput.checked;
+    const state = {
+      version: SAVED_STATE_VERSION,
+      rememberKeys,
+      keys: rememberKeys
+        ? keyPool.map((entry) => ({
+            id: entry.id,
+            label: entry.label,
+            key: entry.key,
+            requests: entry.requests,
+            successes: entry.successes,
+            errors: entry.errors
+          }))
+        : [],
+      nextKeyIndex: rememberKeys ? nextKeyIndex : 0,
+      nextKeyId,
+      totalRequests: rememberKeys ? totalRequests : 0,
+      preferences: {
+        model: modelInput.value,
+        temperature: temperatureInput.value,
+        maxOutputTokens: maxTokensInput.value,
+        systemInstruction: systemInstructionInput.value
+      }
+    };
+
+    try {
+      window.localStorage.setItem(SAVED_STATE_KEY, JSON.stringify(state));
+      setStorageStatus(
+        rememberKeys
+          ? keyPool.length > 0
+            ? `${keyPool.length} API key${keyPool.length === 1 ? "" : "s"} saved in this browser.`
+            : "Key saving is on. New keys will be saved in this browser."
+          : "API keys are session-only. Your other Gemini settings are still saved in this browser.",
+        false
+      );
+      return true;
+    } catch {
+      setStorageStatus(
+        "Could not save Gemini data in this browser. API keys will be lost when this plugin closes.",
+        true
+      );
+      return false;
+    }
+  }
+
+  function loadPersistentState() {
+    try {
+      const serialized = window.localStorage.getItem(SAVED_STATE_KEY);
+      if (!serialized) {
+        setStorageStatus("New API keys and Gemini settings will be saved in this browser.", false);
+        return;
+      }
+
+      const saved = JSON.parse(serialized);
+      if (!saved || typeof saved !== "object" || saved.version !== SAVED_STATE_VERSION) {
+        throw new Error("saved data format is not supported");
+      }
+
+      rememberKeysInput.checked = saved.rememberKeys !== false;
+      const preferences = saved.preferences && typeof saved.preferences === "object" &&
+        !Array.isArray(saved.preferences) ? saved.preferences : {};
+      if (typeof preferences.model === "string" &&
+          Array.from(modelInput.options).some((option) => option.value === preferences.model)) {
+        modelInput.value = preferences.model;
+      }
+
+      if (typeof preferences.temperature === "string") {
+        const temperature = preferences.temperature.trim() === ""
+          ? null
+          : Number(preferences.temperature);
+        if (temperature === null ||
+            (Number.isFinite(temperature) && temperature >= 0 && temperature <= 2)) {
+          temperatureInput.value = preferences.temperature;
+        }
+      }
+
+      if (typeof preferences.maxOutputTokens === "string") {
+        const maxTokens = preferences.maxOutputTokens.trim() === ""
+          ? null
+          : Number(preferences.maxOutputTokens);
+        if (maxTokens === null ||
+            (Number.isInteger(maxTokens) && maxTokens >= 1 && maxTokens <= 8192)) {
+          maxTokensInput.value = preferences.maxOutputTokens;
+        }
+      }
+
+      if (typeof preferences.systemInstruction === "string" &&
+          preferences.systemInstruction.length <= MAX_SYSTEM_LEN) {
+        systemInstructionInput.value = preferences.systemInstruction;
+      }
+
+      let skippedKeys = 0;
+      if (rememberKeysInput.checked) {
+        if (!Array.isArray(saved.keys)) {
+          throw new Error("saved key list is invalid");
+        }
+        const usedIds = new Set();
+        saved.keys.forEach((entry) => {
+          const key = entry && typeof entry.key === "string" ? entry.key.trim() : "";
+          if (!entry || typeof entry !== "object" || !isValidApiKey(key) ||
+              keyPool.some((item) => item.key === key)) {
+            skippedKeys += 1;
+            return;
+          }
+          const id = Number.isSafeInteger(entry.id) && entry.id > 0 && !usedIds.has(entry.id)
+            ? entry.id
+            : nextKeyId++;
+          usedIds.add(id);
+          const label = typeof entry.label === "string" && entry.label.trim()
+            ? entry.label.trim().slice(0, MAX_KEY_LABEL_LENGTH)
+            : `Key ${id}`;
+          const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+          keyPool.push({
+            id,
+            label,
+            key,
+            masked: maskKey(key),
+            requests: count(entry.requests),
+            successes: count(entry.successes),
+            errors: count(entry.errors),
+            lastError: ""
+          });
+          nextKeyId = Math.max(nextKeyId, id + 1);
+        });
+        const storedNextKeyId = Number.isSafeInteger(saved.nextKeyId) && saved.nextKeyId > 0
+          ? saved.nextKeyId
+          : 1;
+        nextKeyId = Math.max(nextKeyId, storedNextKeyId);
+        nextKeyIndex = keyPool.length > 0 &&
+          Number.isSafeInteger(saved.nextKeyIndex) && saved.nextKeyIndex >= 0
+          ? saved.nextKeyIndex % keyPool.length
+          : 0;
+        totalRequests = Number.isSafeInteger(saved.totalRequests) && saved.totalRequests >= 0
+          ? saved.totalRequests
+          : keyPool.reduce((sum, entry) => sum + entry.requests, 0);
+      }
+
+      if (skippedKeys > 0) {
+        setStorageStatus(
+          `Loaded ${keyPool.length} saved key${keyPool.length === 1 ? "" : "s"}; ${skippedKeys} invalid saved entr${skippedKeys === 1 ? "y was" : "ies were"} skipped.`,
+          true
+        );
+      } else if (!rememberKeysInput.checked) {
+        setStorageStatus("Key saving is off. Previous API keys were not restored.", false);
+      } else if (keyPool.length > 0) {
+        setStorageStatus(`Loaded ${keyPool.length} saved API key${keyPool.length === 1 ? "" : "s"} and Gemini settings from this browser.`, false);
+      } else {
+        setStorageStatus("No saved API keys yet. New keys will be saved in this browser.", false);
+      }
+    } catch {
+      setStorageStatus(
+        "Saved Gemini data could not be read. Add your API keys again; they have not been sent anywhere.",
+        true
+      );
+    }
   }
 
   function addKeysFromForm() {
@@ -445,28 +732,15 @@
     const invalidLines = [];
 
     lines.forEach((candidate, idx) => {
-      if (!isValidApiKey(candidate)) {
+      const result = addKeyToPool(candidate, lines.length === 1 ? customLabel : "");
+      if (result === "invalid") {
         invalidLines.push(idx + 1);
         return;
       }
-      if (keyPool.some((item) => item.key === candidate)) {
+      if (result === "duplicate") {
         duplicates++;
         return;
       }
-      const id = nextKeyId++;
-      const label = lines.length === 1 && customLabel
-        ? customLabel
-        : `Key ${id}`;
-      keyPool.push({
-        id,
-        label,
-        key: candidate,
-        masked: maskKey(candidate),
-        requests: 0,
-        successes: 0,
-        errors: 0,
-        lastError: ""
-      });
       added++;
     });
 
@@ -475,6 +749,7 @@
       keyLabelInput.value = "";
     }
     renderKeyPool();
+    if (added > 0) savePersistentState();
 
     const parts = [];
     if (added > 0) parts.push(`Added ${added} key${added === 1 ? "" : "s"} to rotation`);
@@ -483,6 +758,95 @@
       parts.push(`line${invalidLines.length === 1 ? "" : "s"} ${invalidLines.join(", ")} invalid (must be 20–256 printable ASCII chars)`);
     }
     setStatus(parts.join("; ") + ".", added === 0);
+  }
+
+  async function addKeysFromCsvFiles(files) {
+    if (requestInFlight || csvImportInProgress) {
+      keyCsvInput.value = "";
+      setStatus("Wait for the current operation to finish before importing CSV files.", true);
+      return;
+    }
+
+    csvImportInProgress = true;
+    renderKeyPool();
+    setStatus("Reading CSV files locally...", false);
+
+    let added = 0;
+    let duplicates = 0;
+    const invalidRows = [];
+    const fileErrors = [];
+    try {
+      for (const file of files) {
+        const filename = file.name || "Selected file";
+        if (!/\.csv$/i.test(filename)) {
+          fileErrors.push(`${filename}: select a CSV file.`);
+          continue;
+        }
+        try {
+          const contents = await readBlob(file, false);
+          if (typeof contents !== "string") {
+            throw new Error("file contents could not be read");
+          }
+          const rows = parseCsvRows(contents);
+          if (rows.length === 0) {
+            fileErrors.push(`${filename}: no key rows found.`);
+            continue;
+          }
+
+          const headers = rows[0].fields.map(normalizeCsvHeader);
+          const keyColumn = headers.findIndex((header) =>
+            ["key", "apikey", "googleapikey", "googleaistudioapikey"].includes(header)
+          );
+          const hasHeader = keyColumn >= 0;
+          const labelColumn = hasHeader
+            ? headers.findIndex((header) => ["label", "name", "project"].includes(header))
+            : -1;
+          const records = hasHeader ? rows.slice(1) : rows;
+          const valueColumn = hasHeader ? keyColumn : 0;
+          if (records.length === 0) {
+            fileErrors.push(`${filename}: no key rows found.`);
+            continue;
+          }
+
+          records.forEach((record) => {
+            const candidate = record.fields[valueColumn] || "";
+            const label = labelColumn >= 0 ? record.fields[labelColumn] || "" : "";
+            const result = addKeyToPool(candidate, label);
+            if (result === "added") {
+              added += 1;
+            } else if (result === "duplicate") {
+              duplicates += 1;
+            } else {
+              invalidRows.push(`${filename} row ${record.line}`);
+            }
+          });
+        } catch (error) {
+          fileErrors.push(`${filename}: ${error && error.message ? error.message : "could not be read"}`);
+        }
+      }
+    } finally {
+      csvImportInProgress = false;
+      keyCsvInput.value = "";
+      renderKeyPool();
+    }
+
+    if (added > 0) savePersistentState();
+    const parts = [];
+    if (added > 0) parts.push(`Imported ${added} key${added === 1 ? "" : "s"} into rotation`);
+    if (duplicates > 0) parts.push(`${duplicates} duplicate${duplicates === 1 ? "" : "s"} skipped`);
+    if (invalidRows.length > 0) {
+      const examples = invalidRows.slice(0, 4).join(", ");
+      const remainder = invalidRows.length > 4 ? ` and ${invalidRows.length - 4} more` : "";
+      parts.push(`${invalidRows.length} invalid row${invalidRows.length === 1 ? "" : "s"} skipped (${examples}${remainder})`);
+    }
+    if (fileErrors.length > 0) {
+      const examples = fileErrors.slice(0, 2).join(" ");
+      const remainder = fileErrors.length > 2 ? ` ${fileErrors.length - 2} more file error(s).` : "";
+      parts.push(`${fileErrors.length} file${fileErrors.length === 1 ? "" : "s"} could not be imported: ${examples}${remainder}`);
+    }
+    if (parts.length === 0) parts.push("No new API keys were found in the selected CSV files.");
+    setStatus(parts.join("; ") + ".", invalidRows.length > 0 || fileErrors.length > 0 ||
+      (added === 0 && duplicates === 0));
   }
 
   function acquireNextKeyEntry() {
@@ -502,6 +866,7 @@
       throw new Error("Choose one of the listed text-response models.");
     }
     modelInput.value = model;
+    savePersistentState();
 
     const systemInstruction = systemInstructionInput.value.trim();
     if (systemInstruction.length > MAX_SYSTEM_LEN) {
@@ -693,6 +1058,9 @@
   }
 
   async function runRotatedRequest(promptText, requestedModel, attachments, isChatBarRequest, uploadedFiles) {
+    if (requestInFlight || csvImportInProgress) {
+      throw new Error("Wait for the current Gemini operation to finish before sending another request.");
+    }
     const trimmedPrompt = typeof promptText === "string" ? promptText.trim() : "";
     const promptLimit = isChatBarRequest ? MAX_CHAT_PROMPT_LEN : MAX_PROMPT_LEN;
     if (!trimmedPrompt || trimmedPrompt.length > promptLimit) {
@@ -704,6 +1072,7 @@
     entry.requests += 1;
     totalRequests += 1;
     renderKeyPool();
+    savePersistentState();
 
     try {
       if (Array.isArray(uploadedFiles) && uploadedFiles.length > 0) {
@@ -721,11 +1090,13 @@
       });
       entry.successes += 1;
       entry.lastError = "";
+      savePersistentState();
       renderKeyPool();
       return { result, entry };
     } catch (error) {
       entry.errors += 1;
       entry.lastError = (error && error.message ? error.message : "Request failed").slice(0, 120);
+      savePersistentState();
       renderKeyPool();
       throw error;
     }
@@ -766,12 +1137,19 @@
     }
   }
 
+  loadPersistentState();
+
   if (window.ThreeCatPlugins && typeof window.ThreeCatPlugins.connect === "function") {
     try {
       host = window.ThreeCatPlugins.connect(PLUGIN_ID, {
         onChatBarSubmit: handleChatBarSubmit
       });
-      setStatus("Ready. Add one or more Google AI Studio API keys to begin.", false);
+      setStatus(
+        keyPool.length > 0
+          ? `Ready. Loaded ${keyPool.length} saved API key${keyPool.length === 1 ? "" : "s"} from this browser.`
+          : "Ready. Add one or more Google AI Studio API keys to begin.",
+        false
+      );
     } catch (error) {
       setStatus(`Could not connect to the main script: ${error.message}`, true);
     }
@@ -784,20 +1162,38 @@
     addKeysFromForm();
   });
 
+  keyCsvInput.addEventListener("change", () => {
+    const files = Array.from(keyCsvInput.files || []);
+    if (files.length > 0) addKeysFromCsvFiles(files);
+  });
+
+  rememberKeysInput.addEventListener("change", savePersistentState);
+  modelInput.addEventListener("change", savePersistentState);
+  temperatureInput.addEventListener("change", savePersistentState);
+  maxTokensInput.addEventListener("change", savePersistentState);
+
   resetRotationBtn.addEventListener("click", () => {
-    if (requestInFlight || keyPool.length === 0) return;
+    if (requestInFlight || csvImportInProgress || keyPool.length === 0) return;
     nextKeyIndex = 0;
     renderKeyPool();
+    savePersistentState();
     setStatus("Rotation pointer reset to the first key.", false);
   });
 
   clearKeysBtn.addEventListener("click", () => {
-    if (requestInFlight || keyPool.length === 0) return;
+    if (requestInFlight || csvImportInProgress || keyPool.length === 0) return;
     keyPool.length = 0;
     nextKeyIndex = 0;
+    nextKeyId = 1;
     totalRequests = 0;
     renderKeyPool();
-    setStatus("All API keys cleared from memory.", false);
+    const saved = savePersistentState();
+    setStatus(
+      saved
+        ? "All API keys cleared from memory and this browser."
+        : "Keys were cleared from this session, but browser storage could not be updated.",
+      !saved
+    );
   });
 
   promptForm.addEventListener("submit", async (event) => {
@@ -833,7 +1229,10 @@
     }
   });
 
-  systemInstructionInput.addEventListener("input", updateCounts);
+  systemInstructionInput.addEventListener("input", () => {
+    updateCounts();
+    savePersistentState();
+  });
   promptInput.addEventListener("input", updateCounts);
 
   updateCounts();

@@ -1,10 +1,10 @@
 {
   "id": "gemini-hydrogen-rotator",
   "name": "Gemini Model Rotator",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "apiVersion": 1,
   "type": "ui",
-  "description": "Choose Gemini and Gemma chat models, send supported files, and rotate requests across Google AI Studio API keys.",
+  "description": "Save API keys locally, import them from CSV, and rotate Gemini and Gemma requests evenly.",
   "entry": "index.html",
   "permissions": [
     "google-ai-studio"

@@ -24,7 +24,7 @@
 
     <section class="disclosure-banner" aria-label="Privacy and billing notice">
       <p>
-        <strong>Session-only keys &amp; provider notice:</strong> API keys and rotation counts stay in JavaScript memory only and reset when this plugin reloads or is disabled. Prompts and selected files go to Google (<code>generativelanguage.googleapis.com</code>) via <code>script.js</code> and may incur API charges. Uploaded text files are deleted after the request when possible; Google automatically expires them within 48 hours if cleanup fails.
+        <strong>On-device storage &amp; provider notice:</strong> API keys are saved in this browser profile when enabled; Gemini settings are saved automatically. This data is not encrypted or synced, and other plugins can access page storage, so only enable plugins you trust. Prompts and selected files go to Google (<code>generativelanguage.googleapis.com</code>) and may incur charges. Uploaded text files are deleted after the request when possible; Google expires them within 48 hours if cleanup fails.
       </p>
     </section>
 
@@ -32,7 +32,7 @@
       <div class="card-head">
         <div>
           <h2 id="keysHeading">API Key Pool</h2>
-          <p class="card-sub">Add one key or paste multiple keys (one per line). Requests rotate evenly in order.</p>
+          <p class="card-sub">Add keys by paste or CSV. Each request attempt uses the next key in round-robin order; failed requests are not retried with another key.</p>
         </div>
         <div class="pool-actions">
           <button type="button" class="secondary-button" id="resetRotationBtn" disabled>Reset rotation</button>
@@ -51,13 +51,29 @@
           <label for="apiKeyInput">Google AI Studio API key(s)</label>
           <textarea id="apiKeyInput" rows="2" placeholder="Paste one key or multiple keys (one per line)" autocomplete="off" spellcheck="false"></textarea>
           <div class="field-meta">
-            <span>20–256 printable ASCII characters per key. Never persisted to disk.</span>
+            <span>20–256 printable ASCII characters per key.</span>
+          </div>
+        </div>
+        <div class="field-group">
+          <label for="keyCsvInput">Import one or more CSV files</label>
+          <input id="keyCsvInput" type="file" accept=".csv,text/csv" multiple>
+          <div class="field-meta">
+            <span>Use a <code>key</code> or <code>apiKey</code> column with an optional <code>label</code>, or put one key per row in the first column. CSV files are read locally.</span>
+          </div>
+        </div>
+        <div class="remember-setting">
+          <input id="rememberKeysInput" type="checkbox" checked>
+          <div class="remember-copy">
+            <label for="rememberKeysInput">Save API keys on this device</label>
+            <p>Checked by default. Model, system instruction, temperature, and token limit are remembered too. Prompts are not saved.</p>
           </div>
         </div>
         <div class="form-actions">
           <button type="submit" class="primary-button" id="addKeyBtn">Add to rotation</button>
         </div>
       </form>
+
+      <p class="storage-status" id="storageStatus" role="status" aria-live="polite"></p>
 
       <div id="keyPoolEmpty" class="empty-box" role="status">
         No API keys loaded yet. Add at least one Google AI Studio key above to enable workspace and chat-bar requests.
@@ -144,7 +160,7 @@
     <section class="card capabilities-card" aria-labelledby="limitsHeading">
       <h2 id="limitsHeading">Chat-bar &amp; runtime notes</h2>
       <ul>
-        <li>When <strong>Gemini</strong> is selected in the composer (or mentioned as <code>/gemini-hydrogen-rotator</code>), your current message is routed through the next key in rotation using the chosen chat model.</li>
+        <li>When <strong>Gemini</strong> is selected in the composer (or mentioned as <code>/gemini-hydrogen-rotator</code>), the current request uses the next key. With a fixed pool of N keys, each full N-request cycle uses every key once, so request counts stay within one of each other. Rotation balances request attempts, not token volume or provider quotas.</li>
         <li>Attach text or JSON files to the composer and select <strong>Gemini</strong>. Small files are included as prompt text; larger files are uploaded to Google Files API and referenced in the request. Uploaded files are deleted after generation when possible, and Google expires them within 48 hours if cleanup fails. PDF and supported image files are sent inline; model support may vary. You can also send an existing attachment using its <strong>Use with selected plugin</strong> action.</li>
         <li>Files are limited to 5 MiB each and 12 MiB total, with up to 5 files per request. Other file types are rejected with an explanation. This plugin connects straight to <code>script.js</code> via <code>window.ThreeCatPlugins.connect</code>.</li>
         <li>Text-to-speech, Live, embedding, decision, image, and agent models appear for reference but need separate API workflows and cannot be selected for text chat here.</li>
