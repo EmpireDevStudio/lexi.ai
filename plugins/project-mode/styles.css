@@ -10,6 +10,7 @@
   color: var(--pm-ink);
   font: 14px/1.5 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
   min-height: 100%;
+  padding: 20px;
 }
 
 .project-mode-plugin *,
@@ -591,7 +592,7 @@
 }
 
 .pm-model-popover[hidden] {
-  display: none;
+  display: none !important;
 }
 
 .pm-popover-header {
@@ -602,6 +603,27 @@
   gap: 14px;
   padding: 16px 17px 13px;
   border-bottom: 1px solid var(--pm-line, #e6ddd6);
+}
+
+.pm-popover-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.pm-provider-back {
+  display: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--pm-line, #e6ddd6);
+  border-radius: 9px;
+  color: var(--pm-ink, #28231f);
+  background: var(--pm-soft, #f7f2ed);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
 }
 
 .pm-popover-header h2 {
@@ -841,13 +863,38 @@ html.pmode-active #messagesScroll .message-bubble-assistant.project-mode-glow {
   }
 
   .pm-picker-body {
-    grid-template-columns: minmax(128px, 0.82fr) minmax(0, 1.3fr);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pm-model-popover[data-picker-view="providers"] .pm-model-list,
+  .pm-model-popover[data-picker-view="models"] .pm-provider-list {
+    display: none;
+  }
+
+  .pm-model-popover[data-picker-view="models"] .pm-provider-back {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .pm-provider-list {
+    border-right: 0;
   }
 
   .pm-provider-option {
+    min-height: 44px;
     gap: 6px;
     padding-inline: 5px;
     font-size: 11px;
+  }
+
+  .pm-model-option {
+    min-height: 44px;
+  }
+
+  .pm-close-button {
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .pm-provider-option .pm-provider-mark {

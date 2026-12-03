@@ -31,7 +31,7 @@
     <section class="pm-start" id="startView">
       <div class="pm-start-copy">
         <h2>Start with the outcome</h2>
-        <p>Project Mode turns the goal into a reviewed plan, then works through its sections in sequence. Source files stay in this browser; the imported originals are not changed.</p>
+        <p>Project Mode creates a reviewed plan, then completes sections, checkpoints, and final polish automatically. Follow progress here, send guidance or files while it works, and use <code>/project help</code> for chat controls. The final ZIP appears in this conversation. Source files stay in this browser; imported originals are not changed.</p>
       </div>
       <form class="pm-goal-form" id="goalForm">
         <label for="goalInput">What should this project deliver?</label>
@@ -150,10 +150,13 @@
     <div class="pm-model-popover" id="modelPopover" role="dialog" aria-label="Choose a service and model" hidden>
       <div class="pm-popover-header">
         <div>
-          <h2>Choose a model</h2>
-          <p>Choose an enabled chat provider. If the list is empty, enable one in Plugins &gt; Manage plugins.</p>
+          <h2 id="pickerHeading">Choose a model</h2>
+          <p id="pickerDescription">Choose a chat service to see its models.</p>
         </div>
-        <button class="pm-close-button" id="closeModelPopover" type="button" aria-label="Close model chooser">Close</button>
+        <div class="pm-popover-actions">
+          <button class="pm-provider-back" id="backToProviders" type="button" aria-label="Back to services">Services</button>
+          <button class="pm-close-button" id="closeModelPopover" type="button" aria-label="Close model chooser">Close</button>
+        </div>
       </div>
       <div class="pm-picker-body">
         <div class="pm-provider-list" id="providerList" role="listbox" aria-label="Providers"></div>

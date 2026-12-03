@@ -23,6 +23,9 @@
   const MAX_PLAN_SECTIONS = 40;
   const MAX_PLAN_TASKS = 300;
   const MAX_DYNAMIC_TASKS = 1500;
+  const RATE_LIMIT_RETRY_LIMIT = 20;
+  const RATE_LIMIT_RETRY_WINDOW_MS = 60 * 60 * 1000;
+  const RATE_LIMIT_BACKOFF_FACTOR = 1.2;
   const TEXT_EXTENSIONS = new Set([
     "c", "cc", "cpp", "cjs", "cs", "css", "csv", "go", "h", "hpp",
     "html", "ini", "java", "js", "json", "jsonl", "jsx", "log", "md",
@@ -114,6 +117,11 @@
     saveSettingsButton: document.getElementById("saveSettingsButton"),
     folderInput: document.getElementById("folderInput"),
     modelPopover: document.getElementById("modelPopover"),
+    pickerHeading: document.getElementById("pickerHeading") ||
+      document.querySelector("#modelPopover .pm-popover-header h2"),
+    pickerDescription: document.getElementById("pickerDescription") ||
+      document.querySelector("#modelPopover .pm-popover-header p"),
+    backToProviders: document.getElementById("backToProviders"),
     closeModelPopover: document.getElementById("closeModelPopover"),
     providerList: document.getElementById("providerList"),
     modelList: document.getElementById("modelList")
@@ -129,6 +137,9 @@
   let modeEnabled = false;
   let activeRunPromise = null;
   let requestInFlight = false;
+  let progressHeartbeatTimer = 0;
+  let providerRequestStartedAt = 0;
+  let projectStartInProgress = false;
   let pauseRequested = false;
   let destroyed = false;
   let controls = null;
@@ -138,9 +149,14 @@
   let popoverAnchor = null;
   let popoverProviderId = "";
   let zipDownloadUrl = "";
+  let unregisterBeforeSendHook = null;
+  let typingChatId = "";
+  let recoveryTimer = 0;
+  let recoveryResumeScheduled = false;
 
   class StepLimitError extends Error {}
   class PauseRequestedError extends Error {}
+  class RateLimitExhaustedError extends Error {}
 
   function setStatus(message, isError) {
     if (!elements.status) return;
@@ -711,6 +727,10 @@
     elements.providerList.replaceChildren();
     elements.modelList.replaceChildren();
     if (!catalog.length) {
+      if (elements.pickerHeading) elements.pickerHeading.textContent = "Choose a service";
+      if (elements.pickerDescription) {
+        elements.pickerDescription.textContent = "No enabled, ready chat service is available. Enable one in Plugins > Manage plugins.";
+      }
       const providerEmpty = document.createElement("p");
       providerEmpty.className = "pm-popover-empty";
       providerEmpty.textContent = "No chat providers are enabled and ready. Enable one in Plugins > Manage plugins.";
@@ -742,6 +762,10 @@
       button.addEventListener("click", (event) => {
         event.stopPropagation();
         popoverProviderId = provider.id;
+        if (isNarrowPicker()) {
+          elements.modelPopover.dataset.pickerView = "models";
+          elements.modelList.scrollTop = 0;
+        }
         renderProviderPicker();
         const firstModel = elements.modelList.querySelector(".pm-model-option");
         if (firstModel) firstModel.focus();
@@ -749,6 +773,17 @@
       elements.providerList.appendChild(button);
     });
 
+    const showServices = isNarrowPicker() &&
+      elements.modelPopover.dataset.pickerView !== "models";
+    if (elements.pickerHeading) {
+      elements.pickerHeading.textContent = showServices ? "Choose a service" : "Choose a model";
+    }
+    if (elements.pickerDescription) {
+      elements.pickerDescription.textContent = showServices
+        ? "Tap a service to see its models."
+        : `Models from ${activeProvider.name}. Choose one to continue.`;
+    }
+    elements.modelList.setAttribute("aria-label", `Models from ${activeProvider.name}`);
     const groups = new Map();
     activeProvider.models
       .slice()
@@ -798,6 +833,11 @@
     });
   }
 
+  function isNarrowPicker() {
+    return typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 460px)").matches;
+  }
+
   function positionModelPopover() {
     if (!popoverAnchor || elements.modelPopover.hidden) return;
     const anchorRect = popoverAnchor.getBoundingClientRect();
@@ -822,15 +862,25 @@
     popoverAnchor = anchor;
     const selected = findSelectedModel();
     popoverProviderId = selected ? selected.provider.id : selectedProviderId;
+    const catalog = getProviderCatalog();
+    const hasProvider = catalog.some((provider) => provider.id === popoverProviderId);
+    elements.modelPopover.dataset.pickerView =
+      isNarrowPicker() && (Boolean(selected) || hasProvider) ? "models" : "providers";
+    elements.providerList.scrollTop = 0;
+    elements.modelList.scrollTop = 0;
     renderProviderPicker();
     elements.modelPopover.hidden = false;
+    elements.modelPopover.style.display = "flex";
     positionModelPopover();
-    const firstProvider = elements.providerList.querySelector("button");
-    if (firstProvider) firstProvider.focus();
+    const initialFocus = isNarrowPicker() && elements.modelPopover.dataset.pickerView === "models"
+      ? elements.modelList.querySelector(".pm-model-option")
+      : elements.providerList.querySelector("button");
+    if (initialFocus) initialFocus.focus();
   }
 
   function closeModelPopover() {
     elements.modelPopover.hidden = true;
+    elements.modelPopover.style.display = "none";
     popoverAnchor = null;
   }
 
@@ -843,6 +893,166 @@
         role: message.role,
         text: clip(message.text, 1400)
       }));
+  }
+
+  function getProjectChat(project) {
+    const app = getApp();
+    if (!app || !app.chat) return null;
+    const chats = app.state && Array.isArray(app.state.chats) ? app.state.chats : [];
+    if (project.chatId) {
+      return chats.find((chat) => chat.id === project.chatId) || null;
+    }
+    const activeChat = app.chat.getActiveChat();
+    if (activeChat) project.chatId = activeChat.id;
+    return activeChat;
+  }
+
+  function setProjectTyping(project, enabled) {
+    const app = getApp();
+    if (!app || !app.chat || typeof app.chat.setTyping !== "function") return;
+    const chatId = project && project.chatId || typingChatId;
+    if (enabled && chatId) {
+      if (typingChatId && typingChatId !== chatId) app.chat.setTyping(typingChatId, false);
+      if (typingChatId !== chatId) app.chat.setTyping(chatId, true);
+      typingChatId = chatId;
+    } else if (!enabled && typingChatId) {
+      app.chat.setTyping(typingChatId, false);
+      typingChatId = "";
+    }
+    if (app.state && app.state.activeChatId === chatId &&
+        typeof app.chat.renderMessages === "function") {
+      app.chat.renderMessages();
+    }
+  }
+
+  function formatProjectTime(timestamp) {
+    if (!Number.isFinite(timestamp) || timestamp <= 0) return "";
+    return new Date(timestamp).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+
+  function projectStepBudget(project) {
+    return project.stepLimit === -1
+      ? `${project.stepsUsed || 0} requests · no cap`
+      : `${project.stepsUsed || 0}/${project.stepLimit || 0} requests`;
+  }
+
+  function projectProgressText(project) {
+    const taskCount = totalTaskCount(project);
+    const model = project.modelName || project.modelId || "No model selected";
+    const phase = PHASE_NAMES[project.status] || "Working";
+    const lines = [
+      `Project Mode · ${cleanText(project.title, 100, "Project")}`,
+      `${phase} · ${cleanText(project.currentStage, 140, phase)}`,
+      `${completedTaskCount(project)} of ${taskCount} tasks complete · ${projectStepBudget(project)}`,
+      `Model: ${cleanText(model, 100, "Unknown")}`
+    ];
+    const retryState = project.retryState;
+    if (retryState && retryState.nextRetryAt > Date.now()) {
+      lines.push(`High demand · retry ${retryState.retryCount}/${RATE_LIMIT_RETRY_LIMIT} in ${formatDelay(retryState.nextRetryAt - Date.now())}`);
+    } else if (requestInFlight) {
+      const elapsed = providerRequestStartedAt ? formatDelay(Date.now() - providerRequestStartedAt) : "starting";
+      lines.push(`Live · waiting for the model response (${elapsed})`);
+    }
+
+    const updates = Array.isArray(project.progressUpdates) ? project.progressUpdates : [];
+    if (updates.length) {
+      lines.push("Recent activity:");
+      updates.slice(-8).forEach((item) => {
+        const time = formatProjectTime(item.at);
+        lines.push(`- ${time ? `${time} · ` : ""}${item.text}`);
+      });
+    }
+    return lines.join("\n");
+  }
+
+  async function refreshProjectProgressMessage(project, persistProject) {
+    const app = getApp();
+    const chat = getProjectChat(project);
+    if (!app || !chat || !Array.isArray(chat.messages)) {
+      setStatus("Project progress could not be published because its conversation is unavailable.", true);
+      return false;
+    }
+    if (!project.chatId) project.chatId = chat.id;
+
+    let message = chat.messages.find((item) => item && item.id === project.progressMessageId);
+    if (!message) {
+      message = {
+        id: makeId("project-progress"),
+        role: "assistant",
+        text: "",
+        ts: Date.now(),
+        attachments: [],
+        pluginReferences: []
+      };
+      project.progressMessageId = message.id;
+      chat.messages.push(message);
+    }
+    message.text = projectProgressText(project);
+    message.ts = Date.now();
+    app.persist();
+    if (app.chat.renderHistoryList) app.chat.renderHistoryList();
+    if (app.state && app.state.activeChatId === chat.id &&
+        typeof app.chat.renderMessages === "function") {
+      app.chat.renderMessages();
+    }
+    if (persistProject) await saveProject(project);
+    return true;
+  }
+
+  async function publishProjectUpdate(project, text) {
+    const update = cleanText(text, 900, "");
+    if (!update) return false;
+    project.progressUpdates = Array.isArray(project.progressUpdates) ? project.progressUpdates : [];
+    const lastUpdate = project.progressUpdates[project.progressUpdates.length - 1];
+    if (!lastUpdate || lastUpdate.text !== update) {
+      project.progressUpdates.push({ text: update, at: Date.now() });
+      project.progressUpdates = project.progressUpdates.slice(-10);
+    }
+    return refreshProjectProgressMessage(project, true);
+  }
+
+  function stopProgressHeartbeat() {
+    if (progressHeartbeatTimer) window.clearTimeout(progressHeartbeatTimer);
+    progressHeartbeatTimer = 0;
+    providerRequestStartedAt = 0;
+  }
+
+  function startProgressHeartbeat(project) {
+    stopProgressHeartbeat();
+    const tick = () => {
+      progressHeartbeatTimer = 0;
+      if (destroyed || !requestInFlight || !currentProject || currentProject.id !== project.id) return;
+      refreshProjectProgressMessage(project, false).catch((error) =>
+        console.error("Could not refresh Project Mode progress.", error)
+      );
+      progressHeartbeatTimer = window.setTimeout(tick, 10000);
+    };
+    progressHeartbeatTimer = window.setTimeout(tick, 10000);
+  }
+
+  async function appendProjectChatReply(project, text, chatOverride) {
+    const app = getApp();
+    const chat = chatOverride || getProjectChat(project);
+    if (!app || !chat || !Array.isArray(chat.messages)) {
+      throw new Error("The project conversation could not be found.");
+    }
+    const reply = cleanText(text, 2000, "");
+    if (!reply) return false;
+    chat.messages.push({
+      id: makeId("project-reply"),
+      role: "assistant",
+      text: reply,
+      ts: Date.now(),
+      attachments: [],
+      pluginReferences: []
+    });
+    app.persist();
+    if (app.chat.renderHistoryList) app.chat.renderHistoryList();
+    if (app.state && app.state.activeChatId === chat.id &&
+        typeof app.chat.renderMessages === "function") {
+      app.chat.renderMessages();
+    }
+    return true;
   }
 
   function normalizeRelativePath(value) {
@@ -894,10 +1104,210 @@
     }
   }
 
-  function createDraftProject() {
+  function uniqueArtifactPath(path, seen) {
+    if (!seen.has(path.toLowerCase())) return path;
+    const slash = path.lastIndexOf("/");
+    const directory = slash >= 0 ? path.slice(0, slash + 1) : "";
+    const filename = slash >= 0 ? path.slice(slash + 1) : path;
+    const dot = filename.lastIndexOf(".");
+    const stem = dot > 0 ? filename.slice(0, dot) : filename;
+    const extension = dot > 0 ? filename.slice(dot) : "";
+    let suffix = 2;
+    let candidate = `${directory}${stem}-${suffix}${extension}`;
+    while (seen.has(candidate.toLowerCase())) {
+      suffix += 1;
+      candidate = `${directory}${stem}-${suffix}${extension}`;
+    }
+    return candidate;
+  }
+
+  async function addChatFilesToProject(project, files) {
+    if (!files.length) return;
+    if (files.length > MAX_IMPORT_FILES) {
+      throw new Error(`Project Mode can add up to ${MAX_IMPORT_FILES} chat attachments at once.`);
+    }
+    let totalBytes = projectSize(project);
+    const seen = new Set(getProjectFiles(project).map((artifact) => artifact.path.toLowerCase()));
+    for (const file of files) {
+      const sourceAttachmentId = file.projectAttachmentId || "";
+      const existingAttachment = sourceAttachmentId &&
+        getProjectFiles(project).find((artifact) => artifact.sourceAttachmentId === sourceAttachmentId);
+      if (existingAttachment) continue;
+      if (file.size > MAX_FILE_BYTES) {
+        throw new Error(`${file.name} exceeds the 10 MB per-file Project Mode limit.`);
+      }
+      totalBytes += file.size;
+      if (totalBytes > MAX_PROJECT_BYTES) {
+        throw new Error("Chat attachments would exceed the 60 MB project file limit.");
+      }
+      const sourcePath = file.webkitRelativePath || file.name;
+      const normalizedPath = normalizeRelativePath(`chat-attachments/${sourcePath}`);
+      const path = uniqueArtifactPath(normalizedPath, seen);
+      let content = null;
+      if (TEXT_EXTENSIONS.has(getExtension(path)) && file.size <= 1024 * 1024) {
+        const text = await file.text();
+        if (!text.includes("\u0000")) content = text;
+      }
+      upsertArtifact(project, {
+        path,
+        mimeType: file.type || "application/octet-stream",
+        content,
+        blob: content === null ? file.slice(0, file.size, file.type || "application/octet-stream") : null,
+        source: "imported",
+        sourceAttachmentId,
+        sectionId: "",
+        updatedAt: Date.now()
+      });
+      seen.add(path.toLowerCase());
+    }
+  }
+
+  async function queueProjectChatInput(project, chat, text, files) {
+    if (project.status === "packaging" ||
+        project.currentStage === "Final verification" ||
+        project.currentStage === "Creating the final ZIP") {
+      throw new Error("Project Mode is in final verification or ZIP delivery. Start a follow-up project after it completes to add more guidance.");
+    }
+    if (!project.chatId) project.chatId = chat.id;
+    if (project.chatId !== chat.id) {
+      throw new Error("This project belongs to another conversation. Open that conversation to add guidance or files.");
+    }
+    if (files.length > MAX_IMPORT_FILES) {
+      throw new Error(`Project Mode can add up to ${MAX_IMPORT_FILES} chat attachments at once.`);
+    }
+    const pending = Array.isArray(project.pendingChatAttachments) ? project.pendingChatAttachments : [];
+    if (pending.length + files.length > MAX_IMPORT_FILES) {
+      throw new Error(`Project Mode can queue up to ${MAX_IMPORT_FILES} attachments before the next request.`);
+    }
+    const queuedBytes = pending.reduce((total, item) => total + (Number(item.size) || 0), 0);
+    const newBytes = files.reduce((total, file) => total + file.size, 0);
+    if (projectSize(project) + queuedBytes + newBytes > MAX_PROJECT_BYTES) {
+      throw new Error("These attachments would exceed the 60 MB project file limit.");
+    }
+    for (const file of files) {
+      if (file.size > MAX_FILE_BYTES) {
+        throw new Error(`${file.name} exceeds the 10 MB per-file Project Mode limit.`);
+      }
+      normalizeRelativePath(`chat-attachments/${file.webkitRelativePath || file.name}`);
+    }
+
+    const app = getApp();
+    if (!app || !app.chat || typeof app.chat.appendUserMessage !== "function") {
+      throw new Error("The active conversation cannot accept Project Mode messages.");
+    }
+    let attachments = [];
+    if (files.length) {
+      if (!app || !app.chat || typeof app.chat.storeChatAttachments !== "function") {
+        throw new Error("The app cannot store chat attachments for this project.");
+      }
+      attachments = await app.chat.storeChatAttachments(files);
+      if (!Array.isArray(attachments) || attachments.length !== files.length ||
+          attachments.some((item) => !item || typeof item.id !== "string")) {
+        throw new Error("The app did not confirm storage for every Project Mode attachment.");
+      }
+    }
+    if (project.status === "packaging" ||
+        project.currentStage === "Final verification" ||
+        project.currentStage === "Creating the final ZIP" ||
+        (!activeRunPromise && !["paused", "limit", "awaiting_approval"].includes(project.status))) {
+      if (attachments.length && app && app.chat && typeof app.chat.deleteChatAttachments === "function") {
+        await app.chat.deleteChatAttachments(attachments).catch((cleanupError) =>
+          console.error("Could not clean up late Project Mode attachments.", cleanupError)
+        );
+      }
+      throw new Error("The project reached final verification before this update could be queued. Start a follow-up project with the new guidance.");
+    }
+
+    const update = {
+      id: makeId("chat-guidance"),
+      text: cleanText(text, 12000, ""),
+      attachmentNames: attachments.map((attachment) => cleanText(attachment.name, 240, "Attachment")),
+      at: Date.now()
+    };
+    const previousUpdates = Array.isArray(project.chatUpdates) ? project.chatUpdates.slice() : [];
+    const previousPending = pending;
+    project.chatUpdates = previousUpdates;
+    if (update.text || attachments.length) {
+      project.chatUpdates.push(update);
+      project.chatUpdates = project.chatUpdates.slice(-20);
+    }
+    project.pendingChatAttachments = pending.concat(attachments.map((attachment) => ({
+      id: attachment.id,
+      name: attachment.name,
+      type: attachment.type || "application/octet-stream",
+      size: Number(attachment.size) || 0,
+      guidanceId: update.id
+    })));
+
+    try {
+      await saveProject(project);
+    } catch (error) {
+      project.chatUpdates = previousUpdates;
+      project.pendingChatAttachments = previousPending;
+      if (attachments.length && app && app.chat && typeof app.chat.deleteChatAttachments === "function") {
+        await app.chat.deleteChatAttachments(attachments).catch((cleanupError) =>
+          console.error("Could not clean up queued Project Mode attachments.", cleanupError)
+        );
+      }
+      throw error;
+    }
+    app.chat.appendUserMessage(chat, text || "Please use the attached files as additional project context.", attachments, []);
+    const response = activeRunPromise
+      ? `Saved${text ? " your guidance" : " the message"}${attachments.length ? ` and ${attachments.length} file${attachments.length === 1 ? "" : "s"}` : ""}. I’ll apply it at the next safe model request without starting a second request.`
+      : `Saved${text ? " your guidance" : " the message"}${attachments.length ? ` and ${attachments.length} file${attachments.length === 1 ? "" : "s"}` : ""}. It will be included when you resume the project.`;
+    try {
+      await appendProjectChatReply(project, response);
+      await publishProjectUpdate(
+        project,
+        `${activeRunPromise ? "Queued" : "Saved"} chat update${attachments.length ? ` with ${attachments.length} attachment${attachments.length === 1 ? "" : "s"}` : ""} for the next model request.`
+      );
+    } catch (error) {
+      console.error("Could not publish the Project Mode chat acknowledgement.", error);
+      if (app.ui && typeof app.ui.setComposerFeedback === "function") {
+        app.ui.setComposerFeedback(`Guidance was saved, but its chat acknowledgement failed: ${error.message}`, true);
+      }
+    }
+  }
+
+  async function flushPendingChatAttachments(project) {
+    while (Array.isArray(project.pendingChatAttachments) && project.pendingChatAttachments.length) {
+      ensureCanContinue();
+      const app = getApp();
+      if (!app || !app.chat || typeof app.chat.readChatAttachment !== "function") {
+        throw new Error("The app cannot read queued chat attachments for this project.");
+      }
+      const batch = project.pendingChatAttachments.slice(0, MAX_IMPORT_FILES);
+      const files = [];
+      for (const attachment of batch) {
+        const stored = await app.chat.readChatAttachment(attachment.id);
+        if (!stored || !(stored.blob instanceof Blob)) {
+          throw new Error(`Queued attachment "${attachment.name}" is unavailable. Reattach it in chat and resume the project.`);
+        }
+        const file = new File([stored.blob], stored.name || attachment.name, {
+          type: stored.type || attachment.type || "application/octet-stream"
+        });
+        file.projectAttachmentId = attachment.id;
+        files.push(file);
+      }
+      await addChatFilesToProject(project, files);
+      const batchIds = new Set(batch.map((attachment) => attachment.id));
+      project.pendingChatAttachments = project.pendingChatAttachments.filter((attachment) => !batchIds.has(attachment.id));
+      const guidanceIds = new Set(batch.map((attachment) => attachment.guidanceId).filter(Boolean));
+      project.chatUpdates = (project.chatUpdates || []).map((update) =>
+        guidanceIds.has(update.id) ? { ...update, appliedAt: Date.now() } : update
+      );
+      await saveProject(project);
+      await publishProjectUpdate(
+        project,
+        `Added ${files.length} queued chat attachment${files.length === 1 ? "" : "s"} to the project files.`
+      );
+    }
+  }
+
+  function createDraftProject(chatOverride) {
     const selected = findSelectedModel();
     const app = getApp();
-    const chat = app && app.chat && app.chat.getActiveChat();
+    const chat = chatOverride || app && app.chat && app.chat.getActiveChat();
     return {
       id: makeId("project"),
       title: "Imported project",
@@ -911,6 +1321,8 @@
       modelName: selected ? selected.model.name : "",
       chatId: chat && chat.id || "",
       recentContext: [],
+      chatUpdates: [],
+      pendingChatAttachments: [],
       sections: [],
       artifacts: [],
       checkpoints: [],
@@ -1165,9 +1577,9 @@
     project.risks = safeArray(data.risks, 16);
     project.assumptions = safeArray(data.assumptions, 16);
     project.sections = sections;
-    project.approved = false;
-    project.status = "awaiting_approval";
-    project.currentStage = "";
+    project.approved = true;
+    project.status = "running";
+    project.currentStage = "Starting planned work";
   }
 
   function extractJsonObject(text) {
@@ -1218,6 +1630,39 @@
     if (destroyed || pauseRequested) throw new PauseRequestedError("Project paused at a request boundary.");
   }
 
+  function isRetryableProviderError(error) {
+    const status = Number(error && (error.status || error.statusCode));
+    const message = String(error && error.message || error || "");
+    return [408, 429, 500, 502, 503, 504].includes(status) ||
+      /\b(?:408|429|500|502|503|504)\b|resource[_\s-]*exhausted|rate[\s-]*limit|too many requests|high demand|overloaded|capacity|temporarily unavailable|timed? out/i.test(message);
+  }
+
+  function retryBackoffDelay(retryNumber) {
+    const factor = RATE_LIMIT_BACKOFF_FACTOR;
+    const totalFactor = (factor ** RATE_LIMIT_RETRY_LIMIT - 1) / (factor - 1);
+    const firstDelay = RATE_LIMIT_RETRY_WINDOW_MS / totalFactor;
+    return Math.ceil(firstDelay * factor ** (retryNumber - 1));
+  }
+
+  function formatDelay(milliseconds) {
+    const seconds = Math.max(1, Math.ceil(milliseconds / 1000));
+    const minutes = Math.floor(seconds / 60);
+    const remainder = seconds % 60;
+    return minutes ? `${minutes}m ${remainder}s` : `${seconds}s`;
+  }
+
+  async function waitForRetry(milliseconds) {
+    const deadline = Date.now() + milliseconds;
+    while (Date.now() < deadline) {
+      ensureCanContinue();
+      await new Promise((resolve) => window.setTimeout(
+        resolve,
+        Math.min(1000, Math.max(1, deadline - Date.now()))
+      ));
+    }
+    ensureCanContinue();
+  }
+
   function resolveProjectProvider(project) {
     const catalog = getProviderCatalog();
     const provider = catalog.find((item) => item.id === project.providerId);
@@ -1231,39 +1676,110 @@
   async function callModelStep(project, label, prompt) {
     ensureCanContinue();
     if (requestInFlight) throw new Error("A provider request is already in flight; Project Mode will not start a second request.");
-    if (project.stepLimit !== -1 && project.stepsUsed >= project.stepLimit) {
+    const resumeRetry = project.retryState && project.retryState.label === label;
+    if (!resumeRetry && project.stepLimit !== -1 && project.stepsUsed >= project.stepLimit) {
       throw new StepLimitError("The current step allowance has been reached.");
     }
 
     const { provider, model } = resolveProjectProvider(project);
     project.providerName = provider.name;
     project.modelName = model.name;
-    project.stepsUsed += 1;
+    if (!resumeRetry) project.stepsUsed += 1;
     project.currentStage = label;
     project.status = "running";
-    const logEntry = {
-      id: makeId("request"),
-      label: clip(label, 120),
-      startedAt: Date.now(),
-      status: "in_progress"
-    };
+    const retryState = resumeRetry
+      ? project.retryState
+      : { label, startedAt: Date.now(), retryCount: 0, nextRetryAt: 0 };
+    retryState.retryCount = Number.isInteger(retryState.retryCount) ? retryState.retryCount : 0;
+    retryState.startedAt = Number.isFinite(retryState.startedAt) ? retryState.startedAt : Date.now();
+    retryState.nextRetryAt = Number.isFinite(retryState.nextRetryAt) ? retryState.nextRetryAt : 0;
+    project.retryState = retryState;
     project.requestLog = Array.isArray(project.requestLog) ? project.requestLog : [];
-    project.requestLog.push(logEntry);
-    project.requestLog = project.requestLog.slice(-200);
+    let logEntry = retryState.logEntryId
+      ? project.requestLog.find((entry) => entry.id === retryState.logEntryId)
+      : null;
+    if (!logEntry) {
+      logEntry = {
+        id: makeId("request"),
+        label: clip(label, 120),
+        startedAt: Date.now(),
+        status: "in_progress",
+        retryCount: retryState.retryCount
+      };
+      retryState.logEntryId = logEntry.id;
+      project.requestLog.push(logEntry);
+      project.requestLog = project.requestLog.slice(-200);
+    }
+    logEntry.status = "in_progress";
+    logEntry.completedAt = 0;
+    delete logEntry.error;
     await saveProject(project);
 
     requestInFlight = true;
+    startProgressHeartbeat(project);
     render();
     try {
-      const result = await provider.instance.onChatBarSubmit({
-        input: clip(prompt, MAX_REQUEST_CHARS),
-        modelId: model.id
-      });
-      if (result && typeof result === "object" && result.error) {
-        throw new Error(String(result.error));
-      }
-      if (result && typeof result === "object" && Array.isArray(result.files) && result.files.length) {
-        throw new Error("The provider packaged its response as a ZIP instead of returning workflow JSON. Retry and keep the response to the requested JSON schema without a top-level \"files\" property.");
+      await publishProjectUpdate(project, `Working on: ${label}.`);
+      let result;
+      while (true) {
+        ensureCanContinue();
+        if (retryState.nextRetryAt > Date.now()) {
+          const delay = retryState.nextRetryAt - Date.now();
+          await publishProjectUpdate(
+            project,
+            `Provider is at high demand. Retry ${retryState.retryCount}/${RATE_LIMIT_RETRY_LIMIT} in ${formatDelay(delay)}.`
+          );
+          await waitForRetry(delay);
+        }
+        retryState.nextRetryAt = 0;
+        await flushPendingChatAttachments(project);
+        ensureCanContinue();
+        await saveProject(project);
+        if (project.pendingChatAttachments && project.pendingChatAttachments.length) continue;
+        try {
+          providerRequestStartedAt = Date.now();
+          result = await provider.instance.onChatBarSubmit({
+            input: clip(typeof prompt === "function" ? prompt() : prompt, MAX_REQUEST_CHARS),
+            modelId: model.id
+          });
+          if (result && typeof result === "object" && result.error) {
+            throw new Error(String(result.error));
+          }
+          if (result && typeof result === "object" && Array.isArray(result.files) && result.files.length) {
+            throw new Error("The provider packaged its response as a ZIP instead of returning workflow JSON. Retry and keep the response to the requested JSON schema without a top-level \"files\" property.");
+          }
+          break;
+        } catch (error) {
+          if (!isRetryableProviderError(error)) throw error;
+          const elapsed = Date.now() - retryState.startedAt;
+          if (retryState.retryCount >= RATE_LIMIT_RETRY_LIMIT || elapsed >= RATE_LIMIT_RETRY_WINDOW_MS) {
+            throw new RateLimitExhaustedError(
+              `The provider remained at high demand after ${retryState.retryCount} retries over up to one hour. Project Mode is paused; check model availability or quota, then resume.`
+            );
+          }
+          const retryNumber = retryState.retryCount + 1;
+          const delay = Math.min(
+            retryBackoffDelay(retryNumber),
+            RATE_LIMIT_RETRY_WINDOW_MS - elapsed
+          );
+          if (delay <= 0) {
+            throw new RateLimitExhaustedError(
+              `The provider remained at high demand for one hour. Project Mode is paused; check model availability or quota, then resume.`
+            );
+          }
+          retryState.retryCount = retryNumber;
+          retryState.nextRetryAt = Date.now() + delay;
+          retryState.lastError = clip(error && error.message || "Provider reported high demand.", 700);
+          logEntry.retryCount = retryNumber;
+          project.lastError = `Provider is at high demand. Retry ${retryNumber}/${RATE_LIMIT_RETRY_LIMIT} in ${formatDelay(delay)}.`;
+          await saveProject(project);
+          await publishProjectUpdate(
+            project,
+            `Provider is at high demand. Retry ${retryNumber}/${RATE_LIMIT_RETRY_LIMIT} in ${formatDelay(delay)}.`
+          );
+        } finally {
+          providerRequestStartedAt = 0;
+        }
       }
       const output = typeof result === "string"
         ? result
@@ -1274,19 +1790,41 @@
       logEntry.status = "completed";
       logEntry.completedAt = Date.now();
       project.lastError = "";
+      project.retryState = null;
       await saveProject(project);
       return data;
     } catch (error) {
-      logEntry.status = "failed";
+      logEntry.status = error instanceof PauseRequestedError ? "interrupted" : "failed";
       logEntry.completedAt = Date.now();
       logEntry.error = clip(error && error.message || "Provider request failed.", 700);
       project.lastError = logEntry.error;
+      if (!(error instanceof PauseRequestedError) &&
+          !(error instanceof RateLimitExhaustedError)) {
+        project.retryState = null;
+      }
       await saveProject(project);
       throw error;
     } finally {
       requestInFlight = false;
+      stopProgressHeartbeat();
+      refreshProjectProgressMessage(project, false).catch((error) =>
+        console.error("Could not refresh Project Mode progress.", error)
+      );
       render();
     }
+  }
+
+  function projectChatUpdateContext(project) {
+    const updates = (Array.isArray(project.chatUpdates) ? project.chatUpdates : [])
+      .slice(-12)
+      .map((update) => {
+        const time = formatProjectTime(update.at);
+        const attachments = Array.isArray(update.attachmentNames) && update.attachmentNames.length
+          ? ` [files: ${update.attachmentNames.map((name) => cleanText(name, 100, "attachment")).join(", ")}]`
+          : "";
+        return `- ${time ? `${time} · ` : ""}${clip(update.text, 900)}${attachments}`;
+      });
+    return updates.length ? `Recent instructions and updates from this conversation:\n${clip(updates.join("\n"), 4800)}` : "";
   }
 
   function contextEnvelope(project, task, section) {
@@ -1302,6 +1840,7 @@
       task ? `Current task:\n${task.title}\n${clip(task.objective, 1800)}\nAcceptance: ${(task.acceptanceCriteria || []).join("; ")}\nDeliverables: ${task.deliverables.join(", ")}` : "",
       `Current plan:\n${outline}`,
       notes ? `Recent checkpoint notes:\n${clip(notes, 3500)}` : "",
+      projectChatUpdateContext(project),
       fileContext(project, task, section)
     ].filter(Boolean).join("\n\n");
   }
@@ -1421,10 +1960,21 @@
     project.currentStage = "Creating the project plan";
     project.lastError = "";
     await saveProject(project);
-    const plan = await callModelStep(project, "Create project plan", planPrompt(project));
+    const plan = await callModelStep(project, "Create project plan", () => planPrompt(project));
     normalizePlan(plan, project);
     await saveProject(project);
-    setStatus("Plan created. Review the sections and approve before execution begins.", false);
+    const sectionOutline = project.sections
+      .slice(0, 8)
+      .map((section) => `- ${section.title} (${section.tasks.length} tasks)`)
+      .join("\n");
+    const remainingSections = project.sections.length > 8
+      ? `\n- Plus ${project.sections.length - 8} more sections`
+      : "";
+    await publishProjectUpdate(
+      project,
+      `Plan ready: ${project.sections.length} sections and ${totalTaskCount(project)} tasks. Starting automatically.\n${sectionOutline}${remainingSections}`
+    );
+    setStatus("Plan ready. Project Mode is starting the work automatically.", false);
   }
 
   async function completeTask(project, section, task) {
@@ -1433,12 +1983,16 @@
     section.status = "working";
     project.currentStage = task.title;
     await saveProject(project);
-    const result = await callModelStep(project, `Task: ${task.title}`, taskPrompt(project, task, section));
+    const result = await callModelStep(project, `Task: ${task.title}`, () => taskPrompt(project, task, section));
     const changeCount = applyChanges(project, section, result, false);
     task.status = "completed";
     task.resultSummary = cleanText(result.summary, 900, `${changeCount} project file${changeCount === 1 ? "" : "s"} updated.`);
     task.completedAt = Date.now();
     await saveProject(project);
+    await publishProjectUpdate(
+      project,
+      `Completed ${task.title}: ${task.resultSummary}`
+    );
   }
 
   async function runReviewCycles(project, section) {
@@ -1449,7 +2003,7 @@
       const cycle = section.reviewCycles.length + 1;
       let pending = section.pendingReview;
       if (!pending || pending.cycle !== cycle) {
-        const reviewData = await callModelStep(project, `Review ${section.title} · ${cycle}/3`, reviewPrompt(project, section, cycle));
+        const reviewData = await callModelStep(project, `Review ${section.title} · ${cycle}/3`, () => reviewPrompt(project, section, cycle));
         pending = {
           cycle,
           summary: cleanText(reviewData.summary, 900, "Review completed."),
@@ -1460,7 +2014,7 @@
         await saveProject(project);
       }
       ensureCanContinue();
-      const improved = await callModelStep(project, `Improve ${section.title} · ${cycle}/3`, improvementPrompt(project, section, pending));
+      const improved = await callModelStep(project, `Improve ${section.title} · ${cycle}/3`, () => improvementPrompt(project, section, pending));
       const changed = applyChanges(project, section, improved, true);
       section.reviewCycles.push({
         cycle,
@@ -1540,7 +2094,7 @@
 
   async function runCheckpoint(project, section) {
     section.status = "checkpoint";
-    const result = await callModelStep(project, `Checkpoint: ${section.title}`, checkpointPrompt(project, section));
+    const result = await callModelStep(project, `Checkpoint: ${section.title}`, () => checkpointPrompt(project, section));
     const additions = normalizeCheckpointAdditions(project, result, section);
     const summary = cleanText(result.summary, 1400, "Checkpoint complete; no plan change required.");
     section.checkpointSummary = summary;
@@ -1559,6 +2113,12 @@
       ? "pending"
       : "completed";
     await saveProject(project);
+    await publishProjectUpdate(
+      project,
+      `Checkpoint complete for ${section.title}: ${summary}${additions.addedTasks.length
+        ? ` Added ${additions.addedTasks.length} task${additions.addedTasks.length === 1 ? "" : "s"}.`
+        : ""}`
+    );
   }
 
   async function executeSections(project) {
@@ -1595,6 +2155,7 @@
       "Review the complete project against its goal and acceptance criteria. Look for cross-file consistency, missing promised deliverables, obvious static defects, and unresolved section findings. You cannot run commands or execute the project; do not claim otherwise.",
       "Return: {\"summary\":\"concise verdict\",\"issues\":[{\"severity\":\"high|medium|low\",\"path\":\"relative/path.ext or empty\",\"issue\":\"specific gap\",\"recommendation\":\"specific correction\"}]}.",
       `Project goal and plan:\n${project.goal}\n${projectOutline(project)}`,
+      projectChatUpdateContext(project),
       `Final checkpoint notes:\n${checkpointNotes(project) || "None."}`,
       `Project files and readable excerpts:\n${allProjectText(project)}`
     ].join("\n\n");
@@ -1610,6 +2171,7 @@
       "Return: {\"summary\":\"concise polish result\",\"changes\":[{\"path\":\"relative/path.ext\",\"mimeType\":\"text/plain\",\"content\":\"complete file content\"}]}.",
       `Final review findings:\n${issues || "No actionable findings."}`,
       `Project goal and plan:\n${project.goal}\n${projectOutline(project)}`,
+      projectChatUpdateContext(project),
       `Project files and readable excerpts:\n${allProjectText(project)}`
     ].join("\n\n");
   }
@@ -1621,6 +2183,7 @@
       "Return: {\"pass\":true|false,\"summary\":\"concise result\",\"issues\":[{\"severity\":\"high|medium|low\",\"path\":\"relative/path.ext or empty\",\"issue\":\"specific remaining gap\",\"recommendation\":\"next action\"}]}. Set pass true only when the supplied files meet the requested deliverables to the best of your content-based review.",
       `Project goal:\n${project.goal}`,
       `Plan:\n${projectOutline(project)}`,
+      projectChatUpdateContext(project),
       `Issues from the final review:\n${priorIssues.map((issue) => `- ${issue.severity}: ${issue.path || "project"} — ${issue.issue}`).join("\n") || "None."}`,
       `Files:\n${allProjectText(project)}`
     ].join("\n\n");
@@ -1667,12 +2230,12 @@
       project.status = "running";
       project.currentStage = round === 0 ? "Final project review" : `Final verification follow-up ${round}`;
       await saveProject(project);
-      const reviewData = await callModelStep(project, "Final project review", finalReviewPrompt(project));
+      const reviewData = await callModelStep(project, "Final project review", () => finalReviewPrompt(project));
       const review = {
         summary: cleanText(reviewData.summary, 1400, "Final project review complete."),
         issues: normalizeIssues(reviewData.issues)
       };
-      const polish = await callModelStep(project, "Final project polish", finalPolishPrompt(project, review));
+      const polish = await callModelStep(project, "Final project polish", () => finalPolishPrompt(project, review));
       const polishChanges = applyChanges(project, null, polish, true);
       project.finalPolish = {
         summary: cleanText(polish.summary, 1200, polishChanges ? `${polishChanges} files polished.` : "No additional changes required."),
@@ -1683,7 +2246,7 @@
       const verificationData = await callModelStep(
         project,
         "Final verification",
-        finalVerificationPrompt(project, review.issues)
+        () => finalVerificationPrompt(project, review.issues)
       );
       lastIssues = normalizeIssues(verificationData.issues);
       passed = verificationData.pass === true && lastIssues.filter((issue) => issue.severity === "high").length === 0;
@@ -1941,11 +2504,15 @@
     if (!app || !app.chat || typeof app.chat.storeChatAttachments !== "function") {
       throw new Error("The app's chat attachment service is unavailable. Use Download project ZIP in the workspace.");
     }
-    let targetChat = app.state && Array.isArray(app.state.chats)
+    let targetChat = project.chatId && app.state && Array.isArray(app.state.chats)
       ? app.state.chats.find((chat) => chat.id === project.chatId)
       : null;
-    if (!targetChat) targetChat = app.chat.getActiveChat();
-    if (!targetChat) throw new Error("No chat is available for the final ZIP. Open a chat and retry delivery.");
+    if (!project.chatId) targetChat = app.chat.getActiveChat();
+    if (!targetChat || !Array.isArray(targetChat.messages)) {
+      throw new Error(project.chatId
+        ? "The original conversation is unavailable. The final ZIP cannot be attached to a different chat."
+        : "No chat is available for the final ZIP. Open a chat and retry delivery.");
+    }
 
     const filename = `${slugify(project.title, "project")}.zip`;
     const zipFile = new File([zipBlob], filename, { type: "application/zip" });
@@ -2000,8 +2567,13 @@
       project.currentStage = "Final ZIP ready for delivery";
       await saveProject(project);
       setStatus(`${error.message} Download the ZIP from this workspace or retry delivery.`, true);
+      await publishProjectUpdate(project, `Paused during ZIP delivery: ${error.message}`)
+        .catch((publishError) => console.error("Could not publish the ZIP delivery error.", publishError));
       downloadBlob(zip, filename);
+      return;
     }
+    await publishProjectUpdate(project, `Complete. Final ZIP attached to this conversation: ${filename}.`)
+      .catch((error) => console.error("Could not publish the Project Mode completion update.", error));
   }
 
   async function retryZipDelivery() {
@@ -2023,6 +2595,7 @@
   async function runProjectToCompletion(project) {
     await executeSections(project);
     const finalResult = await runFinalQualityPass(project);
+    ensureCanContinue();
     project.status = finalResult.passed ? "packaging" : "completed_with_warnings";
     project.currentStage = "Creating the final ZIP";
     await saveProject(project);
@@ -2035,9 +2608,34 @@
       return activeRunPromise;
     }
     pauseRequested = false;
+    if (currentProject) setProjectTyping(currentProject, true);
     activeRunPromise = (async () => {
       try {
-        await work();
+        let nextWork = work;
+        while (true) {
+          try {
+            await nextWork();
+            break;
+          } catch (error) {
+            if (!(error instanceof StepLimitError)) throw error;
+            const previous = currentProject.stepLimit;
+            const next = currentProject.maxTotalSteps === -1
+              ? previous + currentProject.extensionSteps
+              : Math.min(currentProject.maxTotalSteps, previous + currentProject.extensionSteps);
+            if (next <= previous) throw error;
+            currentProject.stepLimit = next;
+            currentProject.status = "running";
+            currentProject.lastError = "";
+            await saveProject(currentProject);
+            await publishProjectUpdate(
+              currentProject,
+              `Automatically extended the step budget from ${previous} to ${next}. Continuing the project.`
+            );
+            nextWork = currentProject.sections && currentProject.sections.length
+              ? () => runProjectToCompletion(currentProject)
+              : work;
+          }
+        }
       } catch (error) {
         if (error instanceof StepLimitError) {
           currentProject.status = "limit";
@@ -2060,37 +2658,71 @@
           currentProject.status = "paused";
           await saveProject(currentProject).catch((error) => setStatus(error.message, true));
         }
+        if (currentProject) {
+          setProjectTyping(currentProject, false);
+          if (currentProject.status === "paused" || currentProject.status === "limit") {
+            const update = currentProject.status === "limit"
+              ? "Paused at the configured step limit. Extend the project budget in Project Mode to continue."
+              : currentProject.lastError
+                ? `Paused and needs your attention: ${currentProject.lastError}`
+                : "Paused at a safe request boundary. The project is saved and can be resumed.";
+            try {
+              await publishProjectUpdate(currentProject, update);
+            } catch (error) {
+              console.error("Could not publish the Project Mode pause state.", error);
+              setStatus(`Project is paused, but its chat update failed: ${error.message}`, true);
+            }
+          }
+        }
+        const app = getApp();
+        if (app && app.ui && typeof app.ui.setComposerFeedback === "function") {
+          const paused = currentProject && currentProject.status === "paused" && currentProject.lastError;
+          app.ui.setComposerFeedback(paused ? currentProject.lastError : "", Boolean(paused));
+        }
         render();
       }
     })();
     return activeRunPromise;
   }
 
-  async function startPlanning(goal, source) {
+  async function startPlanning(goal, source = {}) {
     const text = cleanText(goal, 12000, "");
     if (!text) {
-      setStatus("Enter a project goal before generating the plan.", true);
-      return;
+      throw new Error("Enter a project goal before starting Project Mode.");
     }
     const selected = findSelectedModel();
     if (!selected) {
       setStatus("Choose an enabled provider and chat-capable model before starting.", true);
       openModelPopover(modeEnabled && modelButton ? modelButton : elements.headerModelButton);
-      return;
+      throw new Error("Choose a Project Mode service and model before sending this goal.");
     }
     if (activeRunPromise) {
-      setStatus("A project request is already running. Pause it before starting another project.", true);
-      return;
+      throw new Error("Project Mode is still working. Wait for it to finish or pause it before starting another project.");
     }
+    if (projectStartInProgress) {
+      throw new Error("Project Mode is already preparing a project from another chat submission.");
+    }
+    projectStartInProgress = true;
+    try {
+      return await prepareAndStartProject(text, selected, source);
+    } finally {
+      projectStartInProgress = false;
+    }
+  }
 
+  async function prepareAndStartProject(text, selected, source) {
     const app = getApp();
-    const chat = app && app.chat && app.chat.getActiveChat();
-    const recentContext = source && source.recentContext
+    const chat = source.chat || app && app.chat && app.chat.getActiveChat();
+    if (!app || !app.chat || !chat) {
+      throw new Error("Open a conversation before starting a Project Mode run.");
+    }
+    const files = Array.isArray(source.files) ? source.files : [];
+    const recentContext = Array.isArray(source.recentContext)
       ? source.recentContext
       : findRecentContext(chat);
     let project = currentProject && currentProject.status === "draft"
       ? currentProject
-      : createDraftProject();
+      : createDraftProject(chat);
     project.goal = text;
     project.title = cleanText(project.title, 100, slugify(text, "Project"));
     project.status = "planning";
@@ -2101,6 +2733,10 @@
     project.modelName = selected.model.name;
     project.recentContext = recentContext;
     project.chatId = chat && chat.id || project.chatId || "";
+    project.chatUpdates = Array.isArray(project.chatUpdates) ? project.chatUpdates : [];
+    project.pendingChatAttachments = Array.isArray(project.pendingChatAttachments)
+      ? project.pendingChatAttachments
+      : [];
     project.initialSteps = settings.initialSteps;
     project.extensionSteps = settings.extensionSteps;
     project.maxTotalSteps = settings.maximumSteps;
@@ -2115,19 +2751,56 @@
     project.assumptions = [];
     project.finalReview = null;
     project.lastError = "";
+    project.retryState = null;
+    project.interruptedRequest = false;
+    project.progressMessageId = "";
+    project.progressUpdates = [];
     currentProject = project;
-    await saveProject(project);
-    await saveMeta("selectedProjectId", project.id);
 
-    if (!source || !source.messageAlreadyAdded) {
-      if (chat && app.chat && typeof app.chat.appendUserMessage === "function") {
-        app.chat.appendUserMessage(chat, text, [], []);
+    let attachmentMetadata = [];
+    try {
+      if (files.length) {
+        if (typeof app.chat.storeChatAttachments !== "function") {
+          throw new Error("The app cannot store chat attachments for this project.");
+        }
+        attachmentMetadata = await app.chat.storeChatAttachments(files);
       }
+      await addChatFilesToProject(project, files);
+      await saveProject(project);
+      await saveMeta("selectedProjectId", project.id).catch((error) => {
+        console.error("Could not save the selected Project Mode project.", error);
+        setStatus(`Project started, but its selection could not be saved: ${error.message}`, true);
+      });
+    } catch (error) {
+      if (attachmentMetadata.length && typeof app.chat.deleteChatAttachments === "function") {
+        await app.chat.deleteChatAttachments(attachmentMetadata).catch((cleanupError) => {
+          console.error("Could not clean up chat attachments after Project Mode setup failed.", cleanupError);
+        });
+      }
+      throw error;
     }
-    focusProjectWorkspace();
-    await runExclusive(async () => {
+
+    if (source.fromChatBar && app.ui && typeof app.ui.closePluginWorkspace === "function") {
+      app.ui.closePluginWorkspace();
+    }
+    if (!source.messageAlreadyAdded) {
+      app.chat.appendUserMessage(chat, text, attachmentMetadata, []);
+    }
+    setProjectTyping(project, true);
+    try {
+      await publishProjectUpdate(project, "Started. Creating the project plan.");
+    } catch (error) {
+      console.error("Could not publish the initial Project Mode update.", error);
+      setStatus(`Project started, but its chat progress update could not be saved: ${error.message}`, true);
+    }
+    if (app.ui && typeof app.ui.setComposerFeedback === "function") {
+      app.ui.setComposerFeedback("Project Mode started. Live progress will appear in this conversation.", false);
+    }
+    void runExclusive(async () => {
       await generatePlan(project);
+      await runProjectToCompletion(project);
     });
+    return true;
   }
 
   async function approveAndRun() {
@@ -2142,19 +2815,38 @@
 
   async function resumeProject() {
     if (!currentProject || activeRunPromise) return;
-    if (!currentProject.sections || !currentProject.sections.length) {
-      await runExclusive(async () => generatePlan(currentProject));
-      return;
+    const selected = findSelectedModel();
+    if (selected &&
+        (currentProject.providerId !== selected.provider.id || currentProject.modelId !== selected.model.id)) {
+      currentProject.providerId = selected.provider.id;
+      currentProject.providerName = selected.provider.name;
+      currentProject.modelId = selected.model.id;
+      currentProject.modelName = selected.model.name;
+      currentProject.retryState = null;
     }
-    if (!currentProject.approved) {
-      currentProject.status = "awaiting_approval";
-      await saveProject(currentProject);
-      return;
+    if (!currentProject.approved && currentProject.sections && currentProject.sections.length) {
+      currentProject.approved = true;
     }
     currentProject.status = "running";
     currentProject.lastError = "";
+    currentProject.interruptedRequest = false;
+    if (currentProject.retryState &&
+        (currentProject.retryState.retryCount >= RATE_LIMIT_RETRY_LIMIT ||
+         Date.now() - currentProject.retryState.startedAt >= RATE_LIMIT_RETRY_WINDOW_MS)) {
+      currentProject.retryState = null;
+    }
     await saveProject(currentProject);
-    await runExclusive(async () => runProjectToCompletion(currentProject));
+    setProjectTyping(currentProject, true);
+    await runExclusive(async () => {
+      if (!currentProject.sections || !currentProject.sections.length) {
+        await generatePlan(currentProject);
+      }
+      if (currentProject.currentStage === "Creating the final ZIP") {
+        await packageAndDeliver(currentProject);
+      } else {
+        await runProjectToCompletion(currentProject);
+      }
+    });
   }
 
   async function extendAndResume() {
@@ -2164,7 +2856,9 @@
       ? previous + currentProject.extensionSteps
       : Math.min(currentProject.maxTotalSteps, previous + currentProject.extensionSteps);
     if (next <= previous) {
-      setStatus("The project has reached its configured maximum total steps. Change the maximum in settings for future projects.", true);
+      const message = "The project has reached its configured maximum total steps. Increase the maximum in Project settings before continuing.";
+      setStatus(message, true);
+      await publishProjectUpdate(currentProject, message);
       return;
     }
     currentProject.stepLimit = next;
@@ -2180,12 +2874,20 @@
       setStatus(requestInFlight
         ? "Pause requested. The current provider request will finish, then no further request will start."
         : "Pause requested. Project Mode will stop at the next request boundary.", false);
+      void publishProjectUpdate(
+        currentProject,
+        "Pause requested. The current provider request will finish, then the saved project will stop."
+      ).catch((error) => console.error("Could not publish the Project Mode pause request.", error));
       return;
     }
     currentProject.status = "paused";
     currentProject.lastError = "";
     saveProject(currentProject)
-      .then(() => setStatus("Project saved and paused.", false))
+      .then(async () => {
+        setProjectTyping(currentProject, false);
+        setStatus("Project saved and paused.", false);
+        await publishProjectUpdate(currentProject, "Paused. The project is saved and can be resumed from Project Mode.");
+      })
       .catch((error) => setStatus(error.message, true));
   }
 
@@ -2197,7 +2899,11 @@
     currentProject.status = "planning";
     currentProject.lastError = "";
     await saveProject(currentProject);
-    await runExclusive(async () => generatePlan(currentProject));
+    setProjectTyping(currentProject, true);
+    await runExclusive(async () => {
+      await generatePlan(currentProject);
+      await runProjectToCompletion(currentProject);
+    });
   }
 
   function projectAction(event) {
@@ -2220,7 +2926,6 @@
       setStatus("Raise the maximum total steps in Project settings to allow another extension.", true);
     }
   }
-
   function settingsFromInputs() {
     const initialSteps = Number(elements.initialSteps.value);
     const extensionSteps = Number(elements.extensionSteps.value);
@@ -2267,10 +2972,25 @@
 
   function normalizeRecoveredProject(project) {
     let changed = false;
+    if (!Array.isArray(project.chatUpdates)) {
+      project.chatUpdates = [];
+      changed = true;
+    }
+    if (!Array.isArray(project.pendingChatAttachments)) {
+      project.pendingChatAttachments = [];
+      changed = true;
+    }
     if (["running", "planning", "packaging"].includes(project.status)) {
       project.status = "paused";
       project.interruptedRequest = true;
       project.lastError = "";
+      const activeRequest = Array.isArray(project.requestLog)
+        ? project.requestLog.slice().reverse().find((entry) => entry.status === "in_progress")
+        : null;
+      if (activeRequest) {
+        activeRequest.status = "interrupted";
+        activeRequest.completedAt = Date.now();
+      }
       changed = true;
       (project.sections || []).forEach((section) => {
         (section.tasks || []).forEach((task) => {
@@ -2279,6 +2999,73 @@
       });
     }
     return changed;
+  }
+
+  function scheduleAutoResume(project, attempt) {
+    if (!project || !project.interruptedRequest || recoveryTimer || recoveryResumeScheduled) return;
+    const projectId = project.id;
+    recoveryResumeScheduled = true;
+    recoveryTimer = window.setTimeout(async () => {
+      recoveryTimer = 0;
+      recoveryResumeScheduled = false;
+      if (destroyed || !currentProject || currentProject.id !== projectId ||
+          !currentProject.interruptedRequest || activeRunPromise) return;
+      try {
+        resolveProjectProvider(currentProject);
+      } catch (error) {
+        if (attempt < 10) {
+          scheduleAutoResume(currentProject, attempt + 1);
+          return;
+        }
+        currentProject.lastError = `Could not resume after reload: ${error.message}`;
+        setStatus(currentProject.lastError, true);
+        await saveProject(currentProject);
+        await publishProjectUpdate(
+          currentProject,
+          `Could not resume automatically because the saved provider is unavailable: ${error.message}`
+        ).catch((publishError) => console.error("Could not publish the automatic-resume error.", publishError));
+        return;
+      }
+
+      const projectToResume = currentProject;
+      try {
+        projectToResume.interruptedRequest = false;
+        projectToResume.status = projectToResume.sections && projectToResume.sections.length
+          ? "running"
+          : "planning";
+        projectToResume.lastError = "";
+        await saveProject(projectToResume);
+        const app = getApp();
+        if (app && app.ui && typeof app.ui.closePluginWorkspace === "function") {
+          app.ui.closePluginWorkspace();
+        }
+        setProjectTyping(projectToResume, true);
+        await publishProjectUpdate(projectToResume, "Resuming the saved project automatically after the page restarted.");
+        void runExclusive(async () => {
+          if (!projectToResume.sections || !projectToResume.sections.length) {
+            await generatePlan(projectToResume);
+          }
+          if (projectToResume.currentStage === "Creating the final ZIP") {
+            await packageAndDeliver(projectToResume);
+          } else {
+            await runProjectToCompletion(projectToResume);
+          }
+        });
+      } catch (error) {
+        projectToResume.interruptedRequest = true;
+        projectToResume.status = "paused";
+        projectToResume.lastError = `Automatic resume failed: ${error.message}`;
+        setProjectTyping(projectToResume, false);
+        setStatus(projectToResume.lastError, true);
+        await saveProject(projectToResume).catch((saveError) =>
+          console.error("Could not save the automatic-resume failure.", saveError)
+        );
+        await publishProjectUpdate(
+          projectToResume,
+          `Automatic resume failed: ${error.message}`
+        ).catch((publishError) => console.error("Could not publish the automatic-resume failure.", publishError));
+      }
+    }, attempt === 0 ? 250 : 1000);
   }
 
   async function loadLocalState() {
@@ -2332,52 +3119,175 @@
     }
     setModeStyles(modeEnabled);
     render();
+    if (currentProject && currentProject.interruptedRequest) {
+      scheduleAutoResume(currentProject, 0);
+    }
   }
 
-  function handleComposerSubmit(event) {
-    if (!modeEnabled) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
+  function parseProjectChatCommand(text) {
+    const source = text.trim().replace(/[.!?]+$/, "").trim();
+    const slashCommand = source.match(/^\/project(?:\s+([a-z-]+))?(?:\s+[\s\S]*)?$/i);
+    if (slashCommand) return (slashCommand[1] || "help").toLowerCase();
+    const shorthand = source.toLowerCase();
+    const aliases = {
+      "pause": "pause",
+      "pause project": "pause",
+      "stop project": "pause",
+      "resume": "resume",
+      "resume project": "resume",
+      "continue": "resume",
+      "continue project": "resume",
+      "retry": "retry",
+      "retry project": "retry",
+      "status": "status",
+      "project status": "status",
+      "help": "help",
+      "plan": "plan",
+      "files": "files",
+      "activity": "activity",
+      "model": "model",
+      "project plan": "plan",
+      "project files": "files",
+      "project activity": "activity",
+      "project help": "help",
+      "project model": "model"
+    };
+    return aliases[shorthand] || "";
+  }
+
+  function projectChatCommandReply(command, project) {
+    if (command === "help") {
+      return [
+        "Project Mode chat controls:",
+        "/project status — current phase, progress, model, and request budget",
+        "/project plan — show the saved task plan",
+        "/project files — list project files",
+        "/project activity — show recent requests and updates",
+        "/project pause — pause at the next safe request boundary",
+        "/project resume (or /project retry) — continue a saved project",
+        "/project model — show the selected service and model",
+        "",
+        "While a project is running or paused, send a message or attach files to queue guidance for its next model request."
+      ].join("\n");
+    }
+    if (command === "model") {
+      const selected = project
+        ? { providerName: project.providerName, modelName: project.modelName }
+        : (() => {
+            const choice = findSelectedModel();
+            return choice
+              ? { providerName: choice.provider.name, modelName: choice.model.name }
+              : { providerName: "", modelName: "" };
+          })();
+      return selected.providerName && selected.modelName
+        ? `Project Mode is using ${selected.providerName} · ${selected.modelName}. Change it with the model selector in Project Mode settings.`
+        : "No Project Mode model is selected. Open Project Mode and choose an enabled service and model before starting or resuming.";
+    }
+    if (!project) return "There is no saved Project Mode project in this conversation. Send a project goal to start one, or use /project help for chat controls.";
+    if (command === "status") {
+      const lines = [projectProgressText(project)];
+      if (project.lastError) lines.push(`Needs attention: ${project.lastError}`);
+      return lines.join("\n");
+    }
+    if (command === "plan") {
+      const outline = projectOutline(project);
+      return outline && project.sections && project.sections.length
+        ? `Saved project plan:\n${clip(outline, 1800)}`
+        : "The project plan has not been created yet.";
+    }
+    if (command === "files") {
+      const files = getProjectFiles(project);
+      if (!files.length) return "No project files have been added yet.";
+      const shown = files.slice(0, 40).map((file) => `- ${file.path}`);
+      if (files.length > shown.length) shown.push(`- …and ${files.length - shown.length} more`);
+      return `Project files (${files.length}):\n${shown.join("\n")}`;
+    }
+    if (command === "activity") {
+      const requests = (Array.isArray(project.requestLog) ? project.requestLog : [])
+        .slice(-8)
+        .map((entry) => {
+          const time = formatProjectTime(entry.completedAt || entry.startedAt);
+          const retryText = entry.retryCount ? ` · ${entry.retryCount} retries` : "";
+          return `- ${time ? `${time} · ` : ""}${entry.label}: ${entry.status}${retryText}${entry.error ? ` — ${clip(entry.error, 180)}` : ""}`;
+        });
+      const updates = (Array.isArray(project.progressUpdates) ? project.progressUpdates : [])
+        .slice(-5)
+        .map((entry) => `- ${formatProjectTime(entry.at)} · ${entry.text}`);
+      return `Recent model requests:\n${requests.length ? requests.join("\n") : "No model requests yet."}\n\nRecent updates:\n${updates.length ? updates.join("\n") : "No updates yet."}`;
+    }
+    return `Unknown Project Mode command. Use /project help to see available commands.`;
+  }
+
+  async function handleBeforeSendMessage(payload) {
+    if (!modeEnabled || !payload || payload.handled) return payload;
+    const text = typeof payload.text === "string" ? payload.text.trim() : "";
+    const files = Array.isArray(payload.files) ? payload.files : [];
+    if (!text && files.length === 0) return payload;
     const app = getApp();
-    const input = app && app.dom && app.dom.messageInput;
-    const goal = input && input.value.trim();
-    if (!goal) {
-      setStatus("Enter a project goal before sending.", true);
-      if (input) input.focus();
-      return;
-    }
-    if (activeRunPromise) {
-      setStatus("A project request is already running. Pause it before starting another project.", true);
-      return;
-    }
-    if (!findSelectedModel()) {
-      setStatus("Choose an enabled provider and chat-capable model before sending this project goal.", true);
-      openModelPopover(modelButton || elements.headerModelButton);
-      if (app && app.ui && typeof app.ui.setComposerFeedback === "function") {
-        app.ui.setComposerFeedback("Select a Project Mode service and model before sending.", true);
+    try {
+      const chat = payload.chat;
+      if (!chat) throw new Error("The active conversation could not be found.");
+      const command = files.length ? "" : parseProjectChatCommand(text);
+      if (command) {
+        const project = currentProject;
+        if (project && project.chatId && project.chatId !== chat.id && command !== "help" && command !== "model") {
+          throw new Error("This project belongs to another conversation. Open that conversation to control it from chat.");
+        }
+        if (!app || !app.chat || typeof app.chat.appendUserMessage !== "function") {
+          throw new Error("The active conversation cannot accept Project Mode messages.");
+        }
+        if (app.ui && typeof app.ui.closePluginWorkspace === "function") app.ui.closePluginWorkspace();
+        app.chat.appendUserMessage(chat, text, [], []);
+        if (project && !project.chatId) project.chatId = chat.id;
+
+        if (command === "pause" && activeRunPromise) pauseProject();
+        const reply = command === "pause"
+          ? activeRunPromise
+            ? "Pause requested. Project Mode will stop at the next safe model-request boundary and save its progress."
+            : `The project is ${PHASE_NAMES[project && project.status] || "saved"} and is not currently running.`
+          : command === "resume" || command === "retry"
+            ? activeRunPromise
+              ? "The project is already running. Your message did not start a second request."
+              : project && project.status === "limit"
+                ? "Resuming the project and extending its request budget."
+                : project && ["paused", "awaiting_approval"].includes(project.status)
+                  ? "Resuming the saved project now."
+                  : `The project is ${PHASE_NAMES[project && project.status] || "saved"} and does not need to resume.`
+            : projectChatCommandReply(command, project);
+        await appendProjectChatReply(project, reply, chat);
+
+        if ((command === "resume" || command === "retry") && project && !activeRunPromise) {
+          if (project.status === "limit") {
+            void extendAndResume().catch((error) => setStatus(error.message, true));
+          } else if (["paused", "awaiting_approval"].includes(project.status)) {
+            void resumeProject().catch((error) => setStatus(error.message, true));
+          }
+        }
+        return { ...payload, handled: true };
       }
-      return;
-    }
-    const attachmentStrip = app && app.dom && app.dom.composerAttachments;
-    if (attachmentStrip && attachmentStrip.children.length > 0) {
-      const message = "Project Mode does not read chat-bar attachments yet. Import the source folder from the Project Mode workspace, then send the goal.";
-      setStatus(message, true);
-      if (app && app.ui && typeof app.ui.setComposerFeedback === "function") {
-        app.ui.setComposerFeedback(message, true);
+
+      if (activeRunPromise || currentProject && ["paused", "limit", "awaiting_approval"].includes(currentProject.status)) {
+        if (!currentProject) throw new Error("No saved project is available to receive this guidance.");
+        if (app.ui && typeof app.ui.closePluginWorkspace === "function") app.ui.closePluginWorkspace();
+        await queueProjectChatInput(currentProject, chat, text, files);
+        return { ...payload, handled: true };
       }
-      return;
-    }
-    const chat = app && app.chat && app.chat.getActiveChat();
-    const context = findRecentContext(chat);
-    if (input) {
-      input.value = "";
-      input.style.height = "auto";
-    }
-    startPlanning(goal, { recentContext: context, messageAlreadyAdded: false })
-      .catch((error) => {
-        if (input && !input.value) input.value = goal;
-        setStatus(`Could not start the project: ${error.message}`, true);
+      if (!text) {
+        throw new Error("Add a project goal before sending attachments to a new Project Mode run.");
+      }
+      await startPlanning(text, {
+        chat,
+        files,
+        recentContext: findRecentContext(chat),
+        fromChatBar: true
       });
+      return { ...payload, handled: true };
+    } catch (error) {
+      if (app && app.ui && typeof app.ui.setComposerFeedback === "function") {
+        app.ui.setComposerFeedback(error.message || "Project Mode could not process this message.", true);
+      }
+      throw error;
+    }
   }
 
   function bindEvents() {
@@ -2415,6 +3325,14 @@
     });
     elements.headerModelButton.addEventListener("click", () => openModelPopover(elements.headerModelButton));
     elements.sideModelButton.addEventListener("click", () => openModelPopover(elements.sideModelButton));
+    if (elements.backToProviders) {
+      elements.backToProviders.addEventListener("click", () => {
+        elements.modelPopover.dataset.pickerView = "providers";
+        renderProviderPicker();
+        const selectedProvider = elements.providerList.querySelector(".pm-provider-option[aria-selected='true']");
+        if (selectedProvider) selectedProvider.focus();
+      });
+    }
     elements.closeModelPopover.addEventListener("click", closeModelPopover);
     document.addEventListener("keydown", handleGlobalKeydown);
     document.addEventListener("click", handleGlobalClick, true);
@@ -2424,17 +3342,24 @@
       window.visualViewport.addEventListener("resize", positionModelPopover);
       window.visualViewport.addEventListener("scroll", positionModelPopover);
     }
-    const form = host && host.app && host.app.dom && host.app.dom.composerForm;
-    if (form) form.addEventListener("submit", handleComposerSubmit, true);
+    if (!host.app || typeof host.app.registerHook !== "function") {
+      throw new Error("The host does not support Project Mode chat submissions.");
+    }
+    unregisterBeforeSendHook = host.app.registerHook("beforeSendMessage", handleBeforeSendMessage);
   }
 
   function onDestroy() {
     destroyed = true;
     pauseRequested = true;
+    stopProgressHeartbeat();
+    if (unregisterBeforeSendHook) unregisterBeforeSendHook();
+    unregisterBeforeSendHook = null;
+    if (typingChatId) setProjectTyping(currentProject, false);
     if (providerObserver) providerObserver.disconnect();
     providerObserver = null;
-    const form = host && host.app && host.app.dom && host.app.dom.composerForm;
-    if (form) form.removeEventListener("submit", handleComposerSubmit, true);
+    if (recoveryTimer) window.clearTimeout(recoveryTimer);
+    recoveryTimer = 0;
+    recoveryResumeScheduled = false;
     if (controls) controls.remove();
     closeModelPopover();
     elements.modelPopover.remove();
