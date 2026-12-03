@@ -1142,7 +1142,8 @@
   if (window.ThreeCatPlugins && typeof window.ThreeCatPlugins.connect === "function") {
     try {
       host = window.ThreeCatPlugins.connect(PLUGIN_ID, {
-        onChatBarSubmit: handleChatBarSubmit
+        onChatBarSubmit: handleChatBarSubmit,
+        getChatBarKeyCount: () => keyPool.length
       });
       setStatus(
         keyPool.length > 0

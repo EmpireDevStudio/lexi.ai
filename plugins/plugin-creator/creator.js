@@ -47,17 +47,17 @@
           "For the portable v1 manifest, use type 'ui' and entry 'index.html' as defined by plugins/manifest.schema.json. A .js or .mjs entry runs as a main-page script only; there is no background-worker or browser-extension lifecycle.",
           "When mounting HTML directly in the main document, scope plugin CSS selectors so they do not unintentionally break existing app styles unless intended.",
           "Use only supported manifest permissions and host features. Do not invent a permission or promise that it sandboxes the plugin; report unsupported requirements clearly.",
-          "Optional chat-bar integration: declare chatBar in manifest.json and pass onChatBarSubmit(payload) to window.ThreeCatPlugins.connect(pluginId, { onChatBarSubmit }). Return a string or { output, files } (or a Promise), or call host.submitChatBarResult(payload.requestId, result).",
+          "Optional chat-bar integration: declare chatBar in manifest.json and pass onChatBarSubmit(payload) to window.ThreeCatPlugins.connect(pluginId, { onChatBarSubmit }). Return a string or { output, files } (or a Promise), or call host.submitChatBarResult(payload.requestId, result). For API-key rotators, also register getChatBarKeyCount: () => keyPool.length so Project Mode can fail over generically across this provider's configured keys without accessing key values.",
           "Optional Google Gemini text generation: call host.generateContent(params) directly for generateContent and temporary Files API uploads, or call fetch() / WebSockets directly as needed."
         ],
         directConnectionContract: {
-          connect: "const host = window.ThreeCatPlugins.connect(pluginId, { onChatBarSubmit, onDestroy });",
+          connect: "const host = window.ThreeCatPlugins.connect(pluginId, { onChatBarSubmit, onDestroy }); // key-pool providers also register getChatBarKeyCount: () => keyPool.length",
           hostProperties: [
             "host.pluginId",
             "host.apiVersion",
             "host.container (DOM mount element inside #pluginWorkspaceFrameHost)",
             "host.app (full window.ThreeCatApp reference)",
-            "host.onChatBarSubmit(fn)",
+            "host.onChatBarSubmit(fn, { getChatBarKeyCount })",
             "host.submitChatBarResult(requestId, result)",
             "host.notify(message)",
             "host.requestPermissions({ permissions, networkOrigins })",

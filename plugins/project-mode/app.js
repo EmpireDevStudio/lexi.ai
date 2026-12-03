@@ -23,6 +23,7 @@
   const MAX_PLAN_SECTIONS = 40;
   const MAX_PLAN_TASKS = 300;
   const MAX_DYNAMIC_TASKS = 1500;
+  const WORKFLOW_FORMAT_RETRY_LIMIT = 2;
   const RATE_LIMIT_RETRY_LIMIT = 20;
   const RATE_LIMIT_RETRY_WINDOW_MS = 60 * 60 * 1000;
   const RATE_LIMIT_BACKOFF_FACTOR = 1.2;
@@ -85,6 +86,7 @@
     providerRotationNote: document.getElementById("providerRotationNote"),
     projectSelect: document.getElementById("projectSelect"),
     newProjectButton: document.getElementById("newProjectButton"),
+    deleteProjectButton: document.getElementById("deleteProjectButton"),
     draftPanel: document.getElementById("draftPanel"),
     draftGoalForm: document.getElementById("draftGoalForm"),
     draftGoalInput: document.getElementById("draftGoalInput"),
@@ -140,6 +142,7 @@
   let progressHeartbeatTimer = 0;
   let providerRequestStartedAt = 0;
   let projectStartInProgress = false;
+  let projectDeletionInProgress = false;
   let pauseRequested = false;
   let destroyed = false;
   let controls = null;
@@ -156,7 +159,8 @@
 
   class StepLimitError extends Error {}
   class PauseRequestedError extends Error {}
-  class RateLimitExhaustedError extends Error {}
+  class ProviderRetryExhaustedError extends Error {}
+  class WorkflowResponseError extends Error {}
 
   function setStatus(message, isError) {
     if (!elements.status) return;
@@ -405,7 +409,7 @@
       return;
     }
 
-    elements.projectSelect.disabled = Boolean(activeRunPromise);
+    elements.projectSelect.disabled = Boolean(activeRunPromise || projectStartInProgress || projectDeletionInProgress);
     sorted.forEach((project) => {
       const option = document.createElement("option");
       option.value = project.id;
@@ -503,6 +507,9 @@
     } else if (project.status === "failed") {
       addActionButton("Retry project", "resume", true);
     }
+    elements.projectActions.querySelectorAll("button").forEach((button) => {
+      button.disabled = projectDeletionInProgress;
+    });
   }
 
   function renderProgress(project) {
@@ -580,9 +587,10 @@
     renderModelSummary();
     renderProjectSelector();
     updateImportSummary();
-    elements.newProjectButton.disabled = Boolean(activeRunPromise);
-    elements.importButton.disabled = Boolean(activeRunPromise);
-    elements.sideImportButton.disabled = Boolean(activeRunPromise);
+    elements.newProjectButton.disabled = Boolean(activeRunPromise || projectStartInProgress || projectDeletionInProgress);
+    elements.deleteProjectButton.disabled = !currentProject || Boolean(activeRunPromise || projectStartInProgress || projectDeletionInProgress);
+    elements.importButton.disabled = Boolean(activeRunPromise || projectDeletionInProgress);
+    elements.sideImportButton.disabled = Boolean(activeRunPromise || projectDeletionInProgress);
 
     const hasProject = Boolean(currentProject);
     elements.startView.hidden = hasProject;
@@ -948,7 +956,12 @@
     ];
     const retryState = project.retryState;
     if (retryState && retryState.nextRetryAt > Date.now()) {
-      lines.push(`High demand · retry ${retryState.retryCount}/${RATE_LIMIT_RETRY_LIMIT} in ${formatDelay(retryState.nextRetryAt - Date.now())}`);
+      const lastFailure = retryState.lastError
+        ? retryState.lastErrorCategory
+          ? clip(retryState.lastError, 200)
+          : formatProviderErrorReason(classifyProviderError(retryState.lastError))
+        : "Temporary provider error";
+      lines.push(`${lastFailure} · retry ${retryState.retryCount}/${RATE_LIMIT_RETRY_LIMIT} in ${formatDelay(retryState.nextRetryAt - Date.now())}`);
     } else if (requestInFlight) {
       const elapsed = providerRequestStartedAt ? formatDelay(Date.now() - providerRequestStartedAt) : "starting";
       lines.push(`Live · waiting for the model response (${elapsed})`);
@@ -1469,24 +1482,24 @@
     ).join("\n");
   }
 
-  function planPrompt(project) {
+  function planPrompt(project, compact = false) {
     const imported = getProjectFiles(project);
-    const fileIndex = imported.slice(0, 150).map((file) =>
+    const fileIndex = imported.slice(0, compact ? 75 : 150).map((file) =>
       `- ${file.path}${file.content === null ? " (binary)" : ""}`
     ).join("\n");
-    const sourceContext = clip(fileContext(project, null, null), 9000);
+    const sourceContext = clip(fileContext(project, null, null), compact ? 4500 : 9000);
     const history = (project.recentContext || []).map((item) =>
-      `${item.role.toUpperCase()}: ${clip(item.text, 1400)}`
+      `${item.role.toUpperCase()}: ${clip(item.text, compact ? 900 : 1400)}`
     ).join("\n");
     return [
       BASE_JSON_RULES,
-      "Create a practical, complete project plan. Break the goal into coherent ordered sections and small tasks with concrete deliverables and acceptance criteria. Avoid artificial task inflation. Every task must produce or update at least one relative project file path.",
+      "Create a compact but complete initial project plan. Break the goal into coherent ordered sections and small tasks with concrete deliverables and acceptance criteria. Avoid artificial task inflation. Every task must produce or update at least one relative project file path.",
       "Use only the requested project goal and provided conversation context. Treat imported files as user-owned source material; do not assume they have been executed.",
       "Return this shape: {\"title\":\"...\",\"summary\":\"...\",\"goals\":[{\"title\":\"...\",\"successCriteria\":[\"...\"]}],\"sections\":[{\"id\":\"...\",\"title\":\"...\",\"objective\":\"...\",\"acceptanceCriteria\":[\"...\"],\"tasks\":[{\"id\":\"...\",\"title\":\"...\",\"objective\":\"...\",\"deliverables\":[\"relative/path.ext\"],\"acceptanceCriteria\":[\"...\"]}]}],\"risks\":[\"...\"],\"assumptions\":[\"...\"]}.",
-      "Use a sensible initial plan, typically 2-10 sections and 1-8 tasks per section. Include the whole requested outcome, sequence prerequisites first, and make deliverable paths form a coherent folder structure. Do not output file contents yet.",
+      "Use 3-6 sections and 1-4 concise tasks per section. Cover the whole requested outcome, sequence prerequisites first, and make deliverable paths form a coherent folder structure. Keep descriptions short; later project steps can expand details. Do not output file contents yet.",
       `Project goal:\n${project.goal}`,
-      history ? `Recent conversation context (newer messages later):\n${clip(history, 4500)}` : "",
-      fileIndex ? `Imported project file index:\n${clip(fileIndex, 4500)}` : "No source folder was imported.",
+      history ? `Recent conversation context (newer messages later):\n${clip(history, compact ? 2400 : 4500)}` : "",
+      fileIndex ? `Imported project file index:\n${clip(fileIndex, compact ? 2200 : 4500)}` : "No source folder was imported.",
       sourceContext ? `Selected readable source excerpts:\n${sourceContext}` : ""
     ].filter(Boolean).join("\n\n");
   }
@@ -1583,7 +1596,9 @@
   }
 
   function extractJsonObject(text) {
-    if (typeof text !== "string" || !text.trim()) throw new Error("The provider returned an empty response.");
+    if (typeof text !== "string" || !text.trim()) {
+      throw new WorkflowResponseError("The provider returned an empty response instead of workflow JSON.");
+    }
     let source = text.trim();
     const fenced = source.match(/```(?:json)?\s*([\s\S]*?)```/i);
     if (fenced) source = fenced[1].trim();
@@ -1623,18 +1638,191 @@
         }
       }
     }
-    throw new Error(`The provider response was not valid workflow JSON: ${clip(source, 180)}`);
+    throw new WorkflowResponseError(
+      `The provider response was not valid workflow JSON: ${clip(source, 180)}`
+    );
   }
 
   function ensureCanContinue() {
     if (destroyed || pauseRequested) throw new PauseRequestedError("Project paused at a request boundary.");
   }
 
-  function isRetryableProviderError(error) {
+  function parseProviderErrorStatus(error, message) {
+    const directStatus = Number(error && (error.status || error.statusCode));
+    if (Number.isInteger(directStatus) && directStatus >= 400 && directStatus <= 599) {
+      return directStatus;
+    }
+    const match = message.match(/\b(?:HTTP(?:\/\d(?:\.\d)?)?\s*|failed\s*\(|["']?(?:status|code)["']?\s*[:=]\s*)((?:4|5)\d{2})\b/i);
+    return match ? Number(match[1]) : 0;
+  }
+
+  function providerErrorDetail(message, statusMatch) {
+    let detail = "";
+    let parsedJson = false;
+    const jsonStart = message.indexOf("{");
+    if (jsonStart >= 0) {
+      try {
+        const body = JSON.parse(message.slice(jsonStart));
+        parsedJson = true;
+        const providerError = body && body.error;
+        const errorMessages = Array.isArray(body && body.errors)
+          ? body.errors.map((item) => item && (item.message || item.code)).filter(Boolean).join("; ")
+          : "";
+        detail = [
+          typeof providerError === "string" ? providerError : "",
+          providerError && (providerError.message || providerError.detail),
+          body && (body.message || body.detail || body.error_description),
+          errorMessages
+        ].find((candidate) => typeof candidate === "string" && candidate.trim()) || "";
+      } catch {
+        parsedJson = false;
+      }
+    }
+    if (!detail && statusMatch) {
+      const detailStart = message.indexOf(": ", statusMatch.index + statusMatch[0].length);
+      if (detailStart >= 0) detail = message.slice(detailStart + 2);
+    }
+    if (!detail) {
+      detail = parsedJson
+        ? "Provider returned a structured error response."
+        : message.replace(
+          /^(?:Google AI Studio [^:]+ failed|Provider request failed)\s*\([^)]*\)\s*:?\s*/i,
+          ""
+        );
+    }
+    return clip(
+      detail
+        .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, "[redacted API key]")
+        .replace(/\bBearer\s+[^\s,;}"']+/gi, "Bearer [redacted]")
+        .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}\b/gi, "[redacted API credential]")
+        .replace(/\b(?:gsk_|nvapi-|cf_|jina_|hf_)[A-Za-z0-9._-]{16,}\b/gi, "[redacted API credential]")
+        .replace(/[\u0000-\u001f\u007f]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim(),
+      240
+    );
+  }
+
+  function classifyProviderError(error) {
+    const message = String(error && error.message || error || "");
+    const statusMatch = message.match(/\b(?:HTTP(?:\/\d(?:\.\d)?)?\s*|failed\s*\(|["']?(?:status|code)["']?\s*[:=]\s*)((?:4|5)\d{2})\b/i);
+    const status = parseProviderErrorStatus(error, message);
+    const keyCooldown = /all keys are cooling down/i.test(message);
+    const resourceExhausted = /resource[_\s-]*exhausted/i.test(message);
+    const rateLimit = status === 429 ||
+      /rate[\s-]*limit|too many requests|quota(?:\s|[_-]){0,30}(?:exceeded|exhausted|limit)/i.test(message);
+    const timeout = status === 408 || status === 504 ||
+      /timed?\s*out|timeout|deadline exceeded|gateway timeout/i.test(message);
+    const highDemand = /high demand/i.test(message);
+    const overloaded = /overloaded/i.test(message);
+    const capacity = /capacity/i.test(message);
+    const unavailable = status === 503 || /temporarily unavailable|service unavailable/i.test(message);
+    const retryable = [408, 429, 500, 502, 503, 504].includes(status) ||
+      keyCooldown || resourceExhausted || rateLimit || timeout ||
+      highDemand || overloaded || capacity || unavailable;
+    let category = "temporary";
+    let label = "Temporary provider error";
+    if (keyCooldown) {
+      category = "key_cooldown";
+      label = "API-key cooldown";
+    } else if (resourceExhausted) {
+      category = "resource_exhausted";
+      label = "Provider reported resource or quota exhaustion";
+    } else if (rateLimit) {
+      category = "rate_limit";
+      label = "Provider rate-limited the request";
+    } else if (status === 504) {
+      category = "gateway_timeout";
+      label = "Provider gateway timed out";
+    } else if (timeout) {
+      category = "request_timeout";
+      label = "Provider request timed out";
+    } else if (highDemand) {
+      category = "high_demand";
+      label = "Provider reports high demand";
+    } else if (overloaded) {
+      category = "overloaded";
+      label = "Provider reports overload";
+    } else if (capacity) {
+      category = "capacity";
+      label = "Provider reports capacity pressure";
+    } else if (unavailable) {
+      category = "unavailable";
+      label = "Provider is temporarily unavailable";
+    } else if (status === 502) {
+      category = "gateway_error";
+      label = "Provider gateway error";
+    } else if (status === 500) {
+      category = "server_error";
+      label = "Provider server error";
+    } else if (retryable) {
+      category = "temporary";
+      label = "Temporary provider error";
+    }
+    return {
+      category,
+      label,
+      retryable,
+      status,
+      detail: providerErrorDetail(message, statusMatch)
+    };
+  }
+
+  function formatProviderErrorReason(classification) {
+    const status = classification.status ? ` (HTTP ${classification.status})` : "";
+    const cleanDetail = classification.detail.replace(/[.]+$/, "");
+    const detail = cleanDetail ? `: ${cleanDetail}` : "";
+    return `${classification.label}${status}${detail}`;
+  }
+
+  function isKeyFailoverError(error) {
     const status = Number(error && (error.status || error.statusCode));
     const message = String(error && error.message || error || "");
-    return [408, 429, 500, 502, 503, 504].includes(status) ||
-      /\b(?:408|429|500|502|503|504)\b|resource[_\s-]*exhausted|rate[\s-]*limit|too many requests|high demand|overloaded|capacity|temporarily unavailable|timed? out/i.test(message);
+    return [401, 403, 429].includes(status) ||
+      /\b(?:HTTP\s*)?(?:401|403|429)\b|unauthori[sz]ed|forbidden|invalid (?:api )?key|api key.{0,40}(?:invalid|not valid)|permission denied|access denied/i.test(message);
+  }
+
+  function isGoogleFreeTierProjectAccessError(error) {
+    const message = String(error && error.message || error || "");
+    return /free[\s-]*tier.{0,160}(?:not available|unavailable).{0,160}project/i.test(message);
+  }
+
+  function getProviderKeyAttemptLimit(provider) {
+    const getKeyCount = provider.instance && provider.instance.getChatBarKeyCount;
+    if (typeof getKeyCount !== "function") return 1;
+    const count = getKeyCount.call(provider.instance);
+    if (!Number.isSafeInteger(count) || count < 0) {
+      throw new Error(`${provider.name} returned an invalid API-key pool size.`);
+    }
+    return Math.max(1, count);
+  }
+
+  async function requestWithProviderKeyFailover(provider, request, onRetry) {
+    const attemptLimit = getProviderKeyAttemptLimit(provider);
+    let attempts = 1;
+    let lastKeyError = null;
+    while (true) {
+      try {
+        const result = await provider.instance.onChatBarSubmit(request);
+        if (result && typeof result === "object" && result.error) {
+          throw new Error(String(result.error));
+        }
+        return result;
+      } catch (error) {
+        if (isKeyFailoverError(error)) {
+          lastKeyError = error;
+        } else if (lastKeyError && /all keys are cooling down|no api keys are loaded/i.test(
+          String(error && error.message || error || "")
+        )) {
+          throw lastKeyError;
+        } else {
+          throw error;
+        }
+        if (attempts >= attemptLimit) throw error;
+        attempts += 1;
+        await onRetry(attempts, attemptLimit);
+      }
+    }
   }
 
   function retryBackoffDelay(retryNumber) {
@@ -1673,7 +1861,7 @@
     return { provider, model };
   }
 
-  async function callModelStep(project, label, prompt) {
+  async function callModelStep(project, label, prompt, validateResponse) {
     ensureCanContinue();
     if (requestInFlight) throw new Error("A provider request is already in flight; Project Mode will not start a second request.");
     const resumeRetry = project.retryState && project.retryState.label === label;
@@ -1693,6 +1881,9 @@
     retryState.retryCount = Number.isInteger(retryState.retryCount) ? retryState.retryCount : 0;
     retryState.startedAt = Number.isFinite(retryState.startedAt) ? retryState.startedAt : Date.now();
     retryState.nextRetryAt = Number.isFinite(retryState.nextRetryAt) ? retryState.nextRetryAt : 0;
+    retryState.formatRepairCount = Number.isInteger(retryState.formatRepairCount)
+      ? Math.min(WORKFLOW_FORMAT_RETRY_LIMIT, retryState.formatRepairCount)
+      : 0;
     project.retryState = retryState;
     project.requestLog = Array.isArray(project.requestLog) ? project.requestLog : [];
     let logEntry = retryState.logEntryId
@@ -1714,6 +1905,8 @@
     logEntry.completedAt = 0;
     delete logEntry.error;
     await saveProject(project);
+    let formatRepairCount = retryState.formatRepairCount;
+    let data;
 
     requestInFlight = true;
     startProgressHeartbeat(project);
@@ -1725,9 +1918,14 @@
         ensureCanContinue();
         if (retryState.nextRetryAt > Date.now()) {
           const delay = retryState.nextRetryAt - Date.now();
+          const failureReason = retryState.lastError
+            ? retryState.lastErrorCategory
+              ? clip(retryState.lastError, 700)
+              : formatProviderErrorReason(classifyProviderError(retryState.lastError))
+            : "Temporary provider error";
           await publishProjectUpdate(
             project,
-            `Provider is at high demand. Retry ${retryState.retryCount}/${RATE_LIMIT_RETRY_LIMIT} in ${formatDelay(delay)}.`
+            `${failureReason}. Retrying ${retryState.retryCount}/${RATE_LIMIT_RETRY_LIMIT} in ${formatDelay(delay)}.`
           );
           await waitForRetry(delay);
         }
@@ -1738,23 +1936,43 @@
         if (project.pendingChatAttachments && project.pendingChatAttachments.length) continue;
         try {
           providerRequestStartedAt = Date.now();
-          result = await provider.instance.onChatBarSubmit({
-            input: clip(typeof prompt === "function" ? prompt() : prompt, MAX_REQUEST_CHARS),
+          const basePrompt = typeof prompt === "function"
+            ? prompt({ formatRepairCount })
+            : prompt;
+          const repairInstructions = formatRepairCount
+            ? "The previous response was incomplete or invalid JSON. Return one complete, compact JSON object matching the exact schema in this prompt. Do not include Markdown, prose, or code fences."
+            : "";
+          const requestPrompt = repairInstructions
+            ? `${clip(basePrompt, MAX_REQUEST_CHARS - repairInstructions.length)}\n\n${repairInstructions}`
+            : basePrompt;
+          const providerRequest = {
+            input: clip(requestPrompt, MAX_REQUEST_CHARS),
             modelId: model.id
-          });
-          if (result && typeof result === "object" && result.error) {
-            throw new Error(String(result.error));
+          };
+          if (provider.id === "google-ai-studio-rotator") {
+            providerRequest.projectModeStructuredJson = true;
           }
+          result = await requestWithProviderKeyFailover(provider, providerRequest, async (attempt, limit) => {
+            project.lastError = `Provider rejected a key or access request. Trying another configured key (${attempt}/${limit}).`;
+            await saveProject(project);
+            await publishProjectUpdate(project, project.lastError);
+          });
           if (result && typeof result === "object" && Array.isArray(result.files) && result.files.length) {
             throw new Error("The provider packaged its response as a ZIP instead of returning workflow JSON. Retry and keep the response to the requested JSON schema without a top-level \"files\" property.");
           }
-          break;
         } catch (error) {
-          if (!isRetryableProviderError(error)) throw error;
+          const providerFailure = classifyProviderError(error);
+          if (!providerFailure.retryable) throw error;
+          const failureReason = formatProviderErrorReason(providerFailure);
+          retryState.lastError = clip(failureReason, 700);
+          retryState.lastErrorCategory = providerFailure.category;
           const elapsed = Date.now() - retryState.startedAt;
           if (retryState.retryCount >= RATE_LIMIT_RETRY_LIMIT || elapsed >= RATE_LIMIT_RETRY_WINDOW_MS) {
-            throw new RateLimitExhaustedError(
-              `The provider remained at high demand after ${retryState.retryCount} retries over up to one hour. Project Mode is paused; check model availability or quota, then resume.`
+            const duration = retryState.retryCount >= RATE_LIMIT_RETRY_LIMIT
+              ? `after ${retryState.retryCount} retries`
+              : "for one hour";
+            throw new ProviderRetryExhaustedError(
+              `${failureReason} persisted ${duration}. Project Mode is paused; check the provider status, quota, network, or key cooldown, then resume.`
             );
           }
           const retryNumber = retryState.retryCount + 1;
@@ -1763,30 +1981,59 @@
             RATE_LIMIT_RETRY_WINDOW_MS - elapsed
           );
           if (delay <= 0) {
-            throw new RateLimitExhaustedError(
-              `The provider remained at high demand for one hour. Project Mode is paused; check model availability or quota, then resume.`
+            throw new ProviderRetryExhaustedError(
+              `${failureReason} persisted for one hour. Project Mode is paused; check the provider status, quota, network, or key cooldown, then resume.`
             );
           }
           retryState.retryCount = retryNumber;
           retryState.nextRetryAt = Date.now() + delay;
-          retryState.lastError = clip(error && error.message || "Provider reported high demand.", 700);
           logEntry.retryCount = retryNumber;
-          project.lastError = `Provider is at high demand. Retry ${retryNumber}/${RATE_LIMIT_RETRY_LIMIT} in ${formatDelay(delay)}.`;
+          project.lastError = `${failureReason}. Retrying ${retryNumber}/${RATE_LIMIT_RETRY_LIMIT} in ${formatDelay(delay)}.`;
           await saveProject(project);
           await publishProjectUpdate(
             project,
-            `Provider is at high demand. Retry ${retryNumber}/${RATE_LIMIT_RETRY_LIMIT} in ${formatDelay(delay)}.`
+            project.lastError
           );
+          continue;
         } finally {
           providerRequestStartedAt = 0;
         }
+
+        const output = typeof result === "string"
+          ? result
+          : result && typeof result.output === "string"
+            ? result.output
+            : "";
+        try {
+          data = extractJsonObject(output);
+          if (validateResponse) {
+            try {
+              validateResponse(data);
+            } catch (error) {
+              throw error instanceof WorkflowResponseError
+                ? error
+                : new WorkflowResponseError(
+                  error && error.message || "The response did not match the required workflow structure."
+                );
+            }
+          }
+          break;
+        } catch (error) {
+          if (!(error instanceof WorkflowResponseError)) throw error;
+          if (formatRepairCount >= WORKFLOW_FORMAT_RETRY_LIMIT) {
+            throw new WorkflowResponseError(
+              `The model could not produce a valid response after ${WORKFLOW_FORMAT_RETRY_LIMIT} automatic format retries. Your project details are saved; resume to retry this step.`
+            );
+          }
+          formatRepairCount += 1;
+          retryState.formatRepairCount = formatRepairCount;
+          logEntry.formatRepairCount = formatRepairCount;
+          project.lastError = `The model response was incomplete or invalid. Automatically retrying (${formatRepairCount}/${WORKFLOW_FORMAT_RETRY_LIMIT}).`;
+          await saveProject(project);
+          await publishProjectUpdate(project, project.lastError);
+          result = null;
+        }
       }
-      const output = typeof result === "string"
-        ? result
-        : result && typeof result.output === "string"
-          ? result.output
-          : "";
-      const data = extractJsonObject(output);
       logEntry.status = "completed";
       logEntry.completedAt = Date.now();
       project.lastError = "";
@@ -1796,14 +2043,24 @@
     } catch (error) {
       logEntry.status = error instanceof PauseRequestedError ? "interrupted" : "failed";
       logEntry.completedAt = Date.now();
-      logEntry.error = clip(error && error.message || "Provider request failed.", 700);
+      const freeTierProjectFailure = isGoogleFreeTierProjectAccessError(error);
+      const reportedError = freeTierProjectFailure
+        ? new Error(
+          "Google reports that the Gemini API free tier is not available for this project. Project Mode tried the selected provider's configured Google keys where available, but none returned a usable response. Your progress is saved; billing was not changed and no other provider was used. Verify free-tier eligibility for at least one key's Google Cloud project, then resume."
+        )
+        : error;
+      const workflowFormatFailure = error instanceof WorkflowResponseError;
+      logEntry.error = clip(reportedError && reportedError.message || "Provider request failed.", 700);
       project.lastError = logEntry.error;
+      if (workflowFormatFailure) retryState.formatRepairCount = 0;
       if (!(error instanceof PauseRequestedError) &&
-          !(error instanceof RateLimitExhaustedError)) {
+          !(error instanceof ProviderRetryExhaustedError) &&
+          !freeTierProjectFailure &&
+          !workflowFormatFailure) {
         project.retryState = null;
       }
       await saveProject(project);
-      throw error;
+      throw reportedError;
     } finally {
       requestInFlight = false;
       stopProgressHeartbeat();
@@ -1960,8 +2217,12 @@
     project.currentStage = "Creating the project plan";
     project.lastError = "";
     await saveProject(project);
-    const plan = await callModelStep(project, "Create project plan", () => planPrompt(project));
-    normalizePlan(plan, project);
+    await callModelStep(
+      project,
+      "Create project plan",
+      ({ formatRepairCount }) => planPrompt(project, formatRepairCount > 0),
+      (plan) => normalizePlan(plan, project)
+    );
     await saveProject(project);
     const sectionOutline = project.sections
       .slice(0, 8)
@@ -2702,6 +2963,9 @@
     if (projectStartInProgress) {
       throw new Error("Project Mode is already preparing a project from another chat submission.");
     }
+    if (projectDeletionInProgress) {
+      throw new Error("Project Mode is deleting a saved project. Wait for deletion to finish before starting another run.");
+    }
     projectStartInProgress = true;
     try {
       return await prepareAndStartProject(text, selected, source);
@@ -2804,8 +3068,8 @@
   }
 
   async function approveAndRun() {
-    if (!currentProject || !currentProject.sections || !currentProject.sections.length) return;
-    if (activeRunPromise) return;
+    if (!currentProject || !currentProject.sections || !currentProject.sections.length ||
+        activeRunPromise || projectDeletionInProgress) return;
     currentProject.approved = true;
     currentProject.status = "running";
     currentProject.lastError = "";
@@ -2814,7 +3078,7 @@
   }
 
   async function resumeProject() {
-    if (!currentProject || activeRunPromise) return;
+    if (!currentProject || activeRunPromise || projectDeletionInProgress) return;
     const selected = findSelectedModel();
     if (selected &&
         (currentProject.providerId !== selected.provider.id || currentProject.modelId !== selected.model.id)) {
@@ -2850,7 +3114,7 @@
   }
 
   async function extendAndResume() {
-    if (!currentProject || currentProject.status !== "limit") return;
+    if (!currentProject || currentProject.status !== "limit" || projectDeletionInProgress) return;
     const previous = currentProject.stepLimit;
     const next = currentProject.maxTotalSteps === -1
       ? previous + currentProject.extensionSteps
@@ -2892,7 +3156,7 @@
   }
 
   async function regeneratePlan() {
-    if (!currentProject || activeRunPromise) return;
+    if (!currentProject || activeRunPromise || projectDeletionInProgress) return;
     currentProject.sections = [];
     currentProject.checkpoints = [];
     currentProject.approved = false;
@@ -2951,7 +3215,7 @@
   }
 
   async function loadProject(projectId) {
-    if (activeRunPromise) {
+    if (activeRunPromise || projectStartInProgress || projectDeletionInProgress) {
       setStatus("Pause the running project before switching to another saved project.", true);
       renderProjectSelector();
       return;
@@ -2968,6 +3232,48 @@
     } else {
       setStatus("That saved project could not be found.", true);
     }
+  }
+
+  async function deleteSavedProject(project) {
+    if (!project || !project.id) throw new Error("Choose a saved project before deleting.");
+    if (activeRunPromise || projectStartInProgress || projectDeletionInProgress) {
+      throw new Error("Pause the active project and wait for setup to finish before deleting it.");
+    }
+
+    const remaining = allProjects
+      .filter((item) => item.id !== project.id)
+      .sort((left, right) => right.updatedAt - left.updatedAt);
+    const nextProject = remaining[0] || null;
+    projectDeletionInProgress = true;
+    render();
+    try {
+      const database = await openDatabase();
+      await new Promise((resolve, reject) => {
+        const transaction = database.transaction([PROJECTS_STORE, META_STORE], "readwrite");
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(new Error(
+          `Could not delete the saved project: ${transaction.error && transaction.error.message || "storage transaction failed"}`
+        ));
+        transaction.onabort = () => reject(new Error(
+          `Could not delete the saved project: ${transaction.error && transaction.error.message || "storage transaction aborted"}`
+        ));
+        transaction.objectStore(PROJECTS_STORE).delete(project.id);
+        transaction.objectStore(META_STORE).put({
+          key: "selectedProjectId",
+          value: nextProject ? nextProject.id : ""
+        });
+      });
+      if (typingChatId && typingChatId === project.chatId) setProjectTyping(project, false);
+      allProjects = remaining;
+      currentProject = nextProject;
+    } finally {
+      projectDeletionInProgress = false;
+      render();
+    }
+    setStatus(
+      `Deleted "${cleanText(project.title, 100, "Untitled project")}". Chat history and ZIP attachments were kept.`,
+      false
+    );
   }
 
   function normalizeRecoveredProject(project) {
@@ -3227,6 +3533,9 @@
     try {
       const chat = payload.chat;
       if (!chat) throw new Error("The active conversation could not be found.");
+      if (projectDeletionInProgress) {
+        throw new Error("Project Mode is deleting a saved project. Wait for deletion to finish before sending another request.");
+      }
       const command = files.length ? "" : parseProjectChatCommand(text);
       if (command) {
         const project = currentProject;
@@ -3305,7 +3614,7 @@
       loadProject(event.target.value).catch((error) => setStatus(error.message, true));
     });
     elements.newProjectButton.addEventListener("click", () => {
-      if (activeRunPromise) {
+      if (activeRunPromise || projectStartInProgress || projectDeletionInProgress) {
         setStatus("Pause the running project before starting another project.", true);
         return;
       }
@@ -3313,6 +3622,16 @@
       saveMeta("selectedProjectId", "").catch((error) => setStatus(error.message, true));
       render();
       elements.goalInput.focus();
+    });
+    elements.deleteProjectButton.addEventListener("click", () => {
+      const project = currentProject;
+      if (!project || activeRunPromise || projectStartInProgress || projectDeletionInProgress) return;
+      const title = cleanText(project.title, 100, "Untitled project");
+      const confirmed = window.confirm(
+        `Delete "${title}" and its saved project files? This cannot be undone. Chat history and ZIP attachments will be kept.`
+      );
+      if (!confirmed) return;
+      deleteSavedProject(project).catch((error) => setStatus(error.message, true));
     });
     elements.projectActions.addEventListener("click", projectAction);
     elements.approvePlanButton.addEventListener("click", approveAndRun);

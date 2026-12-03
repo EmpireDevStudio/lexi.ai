@@ -27,6 +27,17 @@ const host = window.ThreeCatPlugins.connect(pluginId, {
 });
 ```
 
+For a chat provider that rotates API keys, register `getChatBarKeyCount` as a live count of its configured keys:
+
+```js
+const host = window.ThreeCatPlugins.connect(pluginId, {
+  onChatBarSubmit,
+  getChatBarKeyCount: () => keyPool.length
+});
+```
+
+Project Mode uses this provider-neutral callback to try the selected service's key pool after authentication, access, or per-key quota failures. It never reads or receives the key values. Providers registering `onChatBarSubmit` later can pass the same callback as the second argument: `host.onChatBarSubmit(handler, { getChatBarKeyCount: () => keyPool.length })`. This makes newly added keys available to failover without changing Project Mode.
+
 `host.app` and `window.ThreeCatApp` expose the app API. The host also provides notifications, permission requests, chat-bar result delivery, and the Google AI Studio bridge. Use only APIs verified in the supplied current `script.js`; older documentation or assumptions about a sandboxed host may be stale.
 
 The portable manifest format is API v1 with `type: "ui"` and `entry: "index.html"`. The runtime mounts HTML in the main document and can mount `.js` or `.mjs` entries as page scripts. These options do not provide background-worker, browser-extension, or isolated execution.

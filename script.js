@@ -2932,6 +2932,7 @@
       readyTimeout: 0,
       objectUrls: [],
       onChatBarSubmit: null,
+      getChatBarKeyCount: null,
       onDestroy: null,
       pendingChatBarRequestId: "",
       pendingChatBarInput: "",
@@ -3444,6 +3445,9 @@
       if (typeof handlers.onChatBarSubmit === "function") {
         instance.onChatBarSubmit = handlers.onChatBarSubmit;
       }
+      if (typeof handlers.getChatBarKeyCount === "function") {
+        instance.getChatBarKeyCount = handlers.getChatBarKeyCount;
+      }
       if (typeof handlers.onDestroy === "function") {
         instance.onDestroy = handlers.onDestroy;
       }
@@ -3460,11 +3464,14 @@
       apiVersion: PLUGIN_API_VERSION,
       container: instance.container,
       app: window.ThreeCatApp,
-      onChatBarSubmit(handler) {
+      onChatBarSubmit(handler, options = {}) {
         if (typeof handler !== "function") {
           throw new Error("onChatBarSubmit requires a function.");
         }
         instance.onChatBarSubmit = handler;
+        if (isRecord(options) && typeof options.getChatBarKeyCount === "function") {
+          instance.getChatBarKeyCount = options.getChatBarKeyCount;
+        }
       },
       submitChatBarResult(requestId, result) {
         deliverChatBarResult(instance, {
@@ -5162,7 +5169,7 @@
             "host.app (full window.ThreeCatApp reference)",
             "host.notify",
             "host.requestPermissions",
-            "host.onChatBarSubmit / host.submitChatBarResult",
+            "host.onChatBarSubmit / host.submitChatBarResult (optional getChatBarKeyCount callback for key-pool failover)",
             "host.generateContent"
           ],
           importFlow: "Extract the ZIP, use Plugins > Manage plugins > Import folder, then enable the plugin."
