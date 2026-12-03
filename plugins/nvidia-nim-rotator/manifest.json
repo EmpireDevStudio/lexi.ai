@@ -1,0 +1,43 @@
+{
+  "id": "nvidia-nim-rotator",
+  "name": "NVIDIA NIM Rotator",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "ui",
+  "description": "Rotate NVIDIA NIM keys and select text and multimodal model endpoints.",
+  "entry": "index.html",
+  "permissions": [
+    "network"
+  ],
+  "chatBar": {
+    "enabled": true,
+    "label": "NVIDIA",
+    "icon": "sparkles",
+    "placeholder": "Ask NVIDIA...",
+    "acceptsFiles": false,
+    "acceptsComposerFiles": false,
+    "models": [
+      {
+        "id": "meta-llama-3-3-70b-instruct",
+        "name": "NVIDIA \u00b7 Llama 3.3 70B Instruct",
+        "category": "Text",
+        "api": "Chat Completions",
+        "chatSupported": true
+      },
+      {
+        "id": "nvidia-llama-3-1-nemotron-70b-instruct",
+        "name": "NVIDIA \u00b7 Nemotron 70B Instruct",
+        "category": "Text",
+        "api": "Chat Completions",
+        "chatSupported": true
+      }
+    ]
+  },
+  "assets": [
+    "styles.css",
+    "app.js"
+  ],
+  "networkOrigins": [
+    "https://integrate.api.nvidia.com"
+  ]
+}

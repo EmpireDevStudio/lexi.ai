@@ -1,0 +1,14 @@
+{
+  "id": "plugins-menu-organizer",
+  "name": "Plugins & Patches Organizer",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "ui",
+  "description": "Split the Plugins menu into Plugins and Patches tabs.",
+  "entry": "index.html",
+  "permissions": [],
+  "assets": [
+    "styles.css",
+    "app.js"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "id": "performance-patch",
+  "name": "Performance Patch",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "ui",
+  "description": "A conservative, reversible responsiveness patch for redundant UI work.",
+  "entry": "index.html",
+  "permissions": [],
+  "assets": [
+    "styles.css",
+    "app.js"
+  ]
+}

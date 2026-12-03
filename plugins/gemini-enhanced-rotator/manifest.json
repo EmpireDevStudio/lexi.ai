@@ -1,0 +1,68 @@
+{
+  "id": "gemini-enhanced-rotator",
+  "name": "Gemini Enhanced Rotator",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "ui",
+  "description": "Key rotation, CSV import, model categories, and usage insights for Gemini.",
+  "entry": "index.html",
+  "permissions": [
+    "google-ai-studio"
+  ],
+  "chatBar": {
+    "enabled": true,
+    "label": "Gemini",
+    "icon": "sparkles",
+    "placeholder": "Ask Gemini...",
+    "acceptsFiles": false,
+    "acceptsComposerFiles": false,
+    "models": [
+      {
+        "id": "gemini-3-8-flash",
+        "name": "Gemini \u00b7 Gemini 3.8 Flash",
+        "category": "Text",
+        "api": "Generate Content",
+        "chatSupported": true
+      },
+      {
+        "id": "gemini-3-5-flash-lite",
+        "name": "Gemini \u00b7 Gemini 3.5 Flash Lite",
+        "category": "Text",
+        "api": "Generate Content",
+        "chatSupported": true
+      },
+      {
+        "id": "gemini-3-1-flash-lite",
+        "name": "Gemini \u00b7 Gemini 3.1 Flash Lite",
+        "category": "Text",
+        "api": "Generate Content",
+        "chatSupported": true
+      },
+      {
+        "id": "gemini-3-flash-preview",
+        "name": "Gemini \u00b7 Gemini 3 Flash",
+        "category": "Text",
+        "api": "Generate Content",
+        "chatSupported": true
+      },
+      {
+        "id": "gemini-2-5-flash-lite",
+        "name": "Gemini \u00b7 Gemini 2.5 Flash Lite",
+        "category": "Text",
+        "api": "Generate Content",
+        "chatSupported": true
+      },
+      {
+        "id": "gemini-embedding-001",
+        "name": "Gemini \u00b7 Gemini Embedding 1",
+        "category": "Embeddings",
+        "api": "Embeddings",
+        "chatSupported": false
+      }
+    ]
+  },
+  "assets": [
+    "styles.css",
+    "app.js"
+  ]
+}

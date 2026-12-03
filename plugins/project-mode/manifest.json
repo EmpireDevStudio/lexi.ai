@@ -1,0 +1,16 @@
+{
+  "id": "project-mode",
+  "name": "Project Mode",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "ui",
+  "description": "Plan and build projects through one selected provider at a time, with checkpoints, reviews, and ZIP delivery.",
+  "entry": "index.html",
+  "permissions": [
+    "conversation-context"
+  ],
+  "assets": [
+    "styles.css",
+    "app.js"
+  ]
+}

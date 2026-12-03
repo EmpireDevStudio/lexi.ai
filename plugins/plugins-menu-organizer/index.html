@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plugins & Patches Organizer</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <main class="organizer">
+    <header>
+      <h1>Plugins &amp; Patches</h1>
+      <p>Choose which installed items belong under Patches.</p>
+    </header>
+    <div class="toolbar" role="tablist" aria-label="Menu preview">
+      <button type="button" class="tab is-active" id="previewPlugins" role="tab">Plugins</button>
+      <button type="button" class="tab" id="previewPatches" role="tab">Patches</button>
+    </div>
+    <section class="card">
+      <h2>Classification</h2>
+      <p class="sub">This setting is saved only in this browser profile.</p>
+      <div id="pluginRows" class="rows"></div>
+    </section>
+    <p id="status" class="status" role="status"></p>
+  </main>
+</body>
+</html>

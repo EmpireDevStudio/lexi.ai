@@ -1,0 +1,14 @@
+{
+  "id": "chatbar-icon-organizer",
+  "name": "Chat Bar Icon Organizer",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "ui",
+  "description": "Choose which plugin shortcuts appear in the chat bar and customize their icons.",
+  "entry": "index.html",
+  "permissions": [],
+  "assets": [
+    "styles.css",
+    "app.js"
+  ]
+}

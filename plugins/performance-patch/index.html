@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Performance Patch</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <main class="patch">
+    <header>
+      <span class="mark" aria-hidden="true">P</span>
+      <div><h1>Performance Patch</h1><p>Conservative UI responsiveness improvements.</p></div>
+    </header>
+    <section class="status-card">
+      <div><strong id="patchStatus">Enabled</strong><span id="patchDetail">Render work will be batched safely.</span></div>
+      <label class="toggle"><input id="enabled" type="checkbox" checked><span>Enabled</span></label>
+    </section>
+    <section class="card">
+      <h2>Included protections</h2>
+      <ul>
+        <li>Batches plugin navigation mutations into one animation frame.</li>
+        <li>Debounces the plugin panel resize adjustment.</li>
+        <li>Uses a single passive resize listener and cleans it up on disable.</li>
+        <li>Never removes application listeners or changes plugin behavior.</li>
+      </ul>
+    </section>
+    <p id="statusLine" class="status" role="status"></p>
+  </main>
+</body>
+</html>

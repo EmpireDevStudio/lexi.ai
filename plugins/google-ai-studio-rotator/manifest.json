@@ -1,0 +1,57 @@
+{
+  "id": "google-ai-studio-rotator",
+  "name": "Google AI Studio Rotator",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "ui",
+  "description": "Rotate Google AI Studio keys and browse text and embedding models.",
+  "entry": "index.html",
+  "permissions": [
+    "network"
+  ],
+  "chatBar": {
+    "enabled": true,
+    "label": "Google AI",
+    "icon": "sparkles",
+    "placeholder": "Ask Google AI...",
+    "acceptsFiles": false,
+    "acceptsComposerFiles": false,
+    "models": [
+      {
+        "id": "gemini-3-8-flash",
+        "name": "Google AI \u00b7 Gemini 3.8 Flash",
+        "category": "Text",
+        "api": "Generate Content",
+        "chatSupported": true
+      },
+      {
+        "id": "gemini-3-5-flash-lite",
+        "name": "Google AI \u00b7 Gemini 3.5 Flash Lite",
+        "category": "Text",
+        "api": "Generate Content",
+        "chatSupported": true
+      },
+      {
+        "id": "gemini-2-5-flash-lite",
+        "name": "Google AI \u00b7 Gemini 2.5 Flash Lite",
+        "category": "Text",
+        "api": "Generate Content",
+        "chatSupported": true
+      },
+      {
+        "id": "gemini-embedding-001",
+        "name": "Google AI \u00b7 Gemini Embedding 1",
+        "category": "Embeddings",
+        "api": "Embeddings",
+        "chatSupported": false
+      }
+    ]
+  },
+  "assets": [
+    "styles.css",
+    "app.js"
+  ],
+  "networkOrigins": [
+    "https://generativelanguage.googleapis.com"
+  ]
+}
