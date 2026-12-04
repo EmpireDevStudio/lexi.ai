@@ -1,0 +1,33 @@
+.tc-patch-panel {
+  color: inherit;
+  line-height: 1.5;
+  padding: 1rem;
+}
+
+.tc-patch-panel h1 {
+  font-size: 1.2rem;
+  margin: 0 0 .4rem;
+}
+
+.tc-patch-panel p {
+  margin: 0 0 .8rem;
+  max-width: 68ch;
+}
+
+.tc-answer-lens-action {
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: .55rem;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: .82rem;
+  margin: .25rem .4rem;
+  padding: .35rem .65rem;
+}
+
+.tc-patch-panel :focus-visible,
+.tc-answer-lens-action:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}

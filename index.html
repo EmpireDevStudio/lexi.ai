@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#fbf5ee" />
+  <title>Three-Cat Chat</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="assets/app-icon-180.png" />
+  <link rel="stylesheet" href="style.css" />
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Far-Left Ultra-Thin Main Menu Rail -->
+    <nav class="main-rail" aria-label="Main Menu">
+      <div class="rail-top">
+        <button class="rail-brand" id="brandBtn" type="button" title="Three-Cat Chat" aria-label="Three-Cat Chat">
+          <span class="mini-cats" aria-hidden="true">
+            <span class="mini-cat mini-cat-orange"></span>
+            <span class="mini-cat mini-cat-bw"></span>
+            <span class="mini-cat mini-cat-dark"></span>
+          </span>
+        </button>
+
+        <button class="rail-btn" id="navChatBtn" type="button" title="Chat history" aria-label="Chat history" aria-controls="historyPanel" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+          </svg>
+        </button>
+
+        <button class="rail-btn" id="navPluginsBtn" type="button" title="Tools" aria-label="Tools" aria-controls="pluginPanel" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22v-5" />
+            <path d="M9 8V2" />
+            <path d="M15 8V2" />
+            <path d="M18 8v4a6 6 0 0 1-12 0V8z" />
+            <path d="M5 8h14" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="rail-bottom">
+        <button class="rail-btn" id="navSettingsBtn" type="button" title="Settings" aria-label="Settings" aria-haspopup="dialog" aria-controls="settingsModal" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
+      </div>
+    </nav>
+
+    <!-- Shrinkable Chat History Sidebar -->
+    <aside class="history-panel" id="historyPanel" aria-label="Chat History">
+      <div class="history-header">
+        <span class="history-title">History</span>
+        <div class="history-actions">
+          <button class="icon-btn" id="collapseHistoryBtn" type="button" title="Shrink History" aria-label="Shrink History">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="history-list" id="historyList" role="list"></div>
+      <div class="history-footer">
+        <button class="rail-btn" id="navNewChatBtn" type="button" title="New Chat" aria-label="New Chat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+        </button>
+      </div>
+    </aside>
+
+    <aside class="plugin-panel is-collapsed" id="pluginPanel" aria-label="Tools" aria-hidden="true" inert>
+      <div class="history-header">
+        <span class="history-title">Tools</span>
+        <div class="history-actions">
+          <button class="icon-btn" id="collapsePluginBtn" type="button" title="Close tools" aria-label="Close tools">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <nav class="plugin-nav-list" id="pluginNavList" aria-label="Built-in tools and add-ons" aria-busy="true">
+        <p class="plugin-nav-empty" role="status">Loading tools...</p>
+      </nav>
+      <div class="plugin-panel-footer">
+        <button class="plugin-manage-btn" id="managePluginsBtn" type="button" aria-controls="pluginManagerWorkspace">Manage tools</button>
+        <button class="plugin-import-shortcut" id="importPluginShortcutBtn" type="button" title="Import add-on folder" aria-label="Import add-on folder">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 16V4" />
+            <path d="m7 9 5-5 5 5" />
+            <path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" />
+          </svg>
+        </button>
+      </div>
+    </aside>
+
+    <input id="pluginFolderInput" type="file" webkitdirectory directory multiple hidden aria-label="Choose an add-on folder" />
+    <input id="pluginRegistryInput" type="file" accept=".json,application/json" hidden aria-label="Choose registry.json" />
+
+    <!-- Main Chat Stage -->
+    <main class="chat-stage">
+      <section class="plugin-workspace" id="pluginWorkspace" aria-labelledby="pluginWorkspaceTitle" hidden>
+        <header class="plugin-workspace-header">
+          <div class="plugin-workspace-heading">
+            <h1 id="pluginWorkspaceTitle">Plugin</h1>
+            <p id="pluginWorkspaceDescription"></p>
+          </div>
+          <div class="plugin-workspace-actions">
+            <button class="plugin-workspace-btn" id="pluginWorkspaceManageBtn" type="button">Manage tools</button>
+            <button class="plugin-workspace-btn is-primary" id="pluginBackToChatBtn" type="button">Back to chat</button>
+          </div>
+        </header>
+        <div class="plugin-workspace-content">
+          <p class="plugin-workspace-status" id="pluginWorkspaceStatus" role="status" aria-live="polite"></p>
+          <div class="plugin-workspace-notice" id="pluginWorkspaceNotice" hidden>
+            <p id="pluginWorkspaceNoticeText"></p>
+            <button class="plugin-workspace-btn" id="pluginWorkspaceNoticeManageBtn" type="button">Manage tools</button>
+          </div>
+          <div class="plugin-workspace-frame-host" id="pluginWorkspaceFrameHost"></div>
+        </div>
+      </section>
+      <section class="plugin-manager-workspace plugin-workspace" id="pluginManagerWorkspace" aria-labelledby="pluginManagerWorkspaceTitle" hidden>
+        <header class="plugin-workspace-header">
+          <div class="plugin-workspace-heading">
+            <h1 id="pluginManagerWorkspaceTitle" tabindex="-1">Manage tools &amp; add-ons</h1>
+            <p>Built-in features are embedded in the main app script. Imported add-ons are stored in this browser profile.</p>
+          </div>
+          <div class="plugin-workspace-actions">
+            <button class="plugin-workspace-btn" id="pluginManagerImportBtn" type="button">Import add-on folder</button>
+            <button class="plugin-workspace-btn" id="pluginManagerRegistryUploadBtn" type="button">Upload registry.json</button>
+            <button class="plugin-workspace-btn" id="pluginManagerRestoreBundledBtn" type="button" hidden>Restore removed plugins</button>
+            <button class="plugin-workspace-btn" id="pluginManagerReloadBtn" type="button">Reload</button>
+            <button class="plugin-workspace-btn is-primary" id="pluginManagerBackBtn" type="button">Back to chat</button>
+          </div>
+        </header>
+        <div class="plugin-manager-page-content">
+          <section class="plugin-manager" aria-labelledby="pluginManagerTitle">
+            <div class="plugin-manager-header">
+              <div>
+                <h2 id="pluginManagerTitle">Available tools and add-ons</h2>
+                <p class="plugin-manager-description">Import an add-on folder from your device. Upload registry.json only to register add-ons already bundled with the app.</p>
+              </div>
+            </div>
+            <p class="plugin-manager-status" id="pluginManagerStatus" role="status" aria-live="polite">Loading built-in tools...</p>
+            <div class="plugin-manager-list" id="pluginManagerList"></div>
+          </section>
+        </div>
+      </section>
+      <section class="chat-content" id="chatContent">
+        <div class="empty-state" id="emptyState">
+          <div class="greeting-scene">
+            <div class="greeting-copy">
+              <h1 class="empty-title">How can I help?</h1>
+              <p class="empty-subtitle">Start a new conversation or select one from your history.</p>
+            </div>
+          </div>
+        </div>
+        <canvas id="catOrbitCanvas" class="cat-bg-canvas" aria-hidden="true"></canvas>
+        <div class="messages-scroll" id="messagesScroll" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Conversation"></div>
+      </section>
+
+      <!-- Ultra-Thin Composer -->
+      <footer class="composer-wrap" id="composerWrap">
+        <div class="plugin-mention-popup" id="pluginMentionPopup" role="listbox" aria-label="Plugin references" hidden></div>
+        <div class="composer-model-picker-host" id="composerModelPicker" hidden></div>
+        <div class="composer-attachments" id="composerAttachments" aria-live="polite" hidden></div>
+        <form class="composer-bar" id="composerForm">
+          <input id="chatAttachmentInput" type="file" multiple hidden aria-label="Attach files to message" />
+          <button class="composer-attach-btn" id="attachFileBtn" type="button" title="Attach files" aria-label="Attach files">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" />
+            </svg>
+          </button>
+          <div class="composer-plugin-buttons" id="composerPluginButtons" role="group" aria-label="Chat-bar tools" hidden></div>
+          <textarea
+            id="messageInput"
+            class="composer-input"
+            rows="1"
+            placeholder="Ask anything..."
+            aria-label="Message input"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="pluginMentionPopup"
+            aria-expanded="false"
+          ></textarea>
+          <button class="send-btn" id="sendBtn" type="submit" title="Send message" aria-label="Send message">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="22" y1="2" x2="11" y2="13" />
+              <polygon points="22 2 15 22 11 13 2 9 22 2" />
+            </svg>
+          </button>
+        </form>
+        <p class="composer-plugin-status" id="composerPluginStatus" role="status" aria-live="polite" hidden></p>
+      </footer>
+    </main>
+  </div>
+
+  <dialog class="file-preview-dialog" id="filePreviewDialog" aria-labelledby="filePreviewTitle">
+    <div class="file-preview-header">
+      <h2 id="filePreviewTitle">File preview</h2>
+      <button class="icon-btn" id="closeFilePreviewBtn" type="button" aria-label="Close file preview">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+    </div>
+    <div class="file-preview-content" id="filePreviewContent"></div>
+    <a class="file-preview-download" id="filePreviewDownload" download>Download file</a>
+  </dialog>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settingsTitle">Settings</h2>
+        <button class="icon-btn" id="closeSettingsBtn" type="button" aria-label="Close settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <label class="setting-row">
+          <div class="setting-meta">
+            <span class="setting-name">Simulation Speed</span>
+            <span class="setting-value" id="speedValue">1.0x</span>
+          </div>
+          <input type="range" id="speedRange" min="0.3" max="2.5" step="0.1" value="1.0" />
+        </label>
+
+        <label class="setting-row">
+          <div class="setting-meta">
+            <span class="setting-name">Gravity Pull</span>
+            <span class="setting-value" id="gravityValue">1.0x</span>
+          </div>
+          <input type="range" id="gravityRange" min="0.4" max="2.2" step="0.1" value="1.0" />
+        </label>
+
+        <label class="setting-row">
+          <div class="setting-meta">
+            <span class="setting-name">Background Cat Opacity</span>
+            <span class="setting-value" id="opacityValue">75%</span>
+          </div>
+          <input type="range" id="opacityRange" min="0.2" max="1.0" step="0.05" value="0.75" />
+        </label>
+
+        <label class="setting-toggle">
+          <span>Show orbit reference track (Orbiting only)</span>
+          <input type="checkbox" id="showTrackToggle" />
+        </label>
+
+        <label class="setting-toggle">
+          <span>Show Cat Trails</span>
+          <input type="checkbox" id="showTrailsToggle" checked />
+        </label>
+
+        <section class="device-capabilities" aria-labelledby="chatBarPluginSettingsTitle">
+          <div class="device-capabilities-heading">
+            <h3 id="chatBarPluginSettingsTitle">Chat-bar icons</h3>
+            <p>Choose which enabled plugins show an icon beside the message field. This does not disable a plugin.</p>
+          </div>
+          <p class="device-capability-status" id="chatBarPluginSettingsStatus" role="status" aria-live="polite" hidden></p>
+          <div class="chat-bar-plugin-settings" id="chatBarPluginSettings" role="group" aria-label="Plugin chat-bar shortcuts"></div>
+        </section>
+
+        <section class="device-capabilities" aria-labelledby="deviceCapabilitiesTitle">
+          <div class="device-capabilities-heading">
+            <h3 id="deviceCapabilitiesTitle">App &amp; device</h3>
+            <p>Use browser-supported app features. Permissions are requested only for the feature you enable, not all at once.</p>
+          </div>
+          <div class="device-control">
+            <div>
+              <span class="device-control-title">Install this app</span>
+              <p class="device-control-description">Available on supported browsers when this app is served securely.</p>
+            </div>
+            <button type="button" class="plugin-reload-btn" id="installAppBtn">Install instructions</button>
+          </div>
+          <p class="device-capability-status" id="deviceInstallStatus" role="status" aria-live="polite"></p>
+
+          <label class="setting-toggle device-setting-toggle">
+            <span class="device-toggle-copy">
+              <span>Background plugin notifications</span>
+              <small>Ask browser permission only when enabled. Alerts work while this app is still running.</small>
+            </span>
+            <input type="checkbox" id="deviceNotificationsToggle" />
+          </label>
+          <p class="device-capability-status" id="deviceNotificationStatus" role="status" aria-live="polite"></p>
+
+          <label class="setting-toggle device-setting-toggle">
+            <span class="device-toggle-copy">
+              <span>Keep screen awake while app is visible</span>
+              <small>Browsers release this lock in the background and may suspend closed apps.</small>
+            </span>
+            <input type="checkbox" id="deviceWakeLockToggle" />
+          </label>
+          <p class="device-capability-status" id="deviceWakeLockStatus" role="status" aria-live="polite"></p>
+
+          <div class="device-control">
+            <div>
+              <span class="device-control-title">Protect app and plugin data</span>
+              <p class="device-control-description">Ask the browser to reduce automatic cleanup of chats, core tools, imported add-ons, and offline files.</p>
+            </div>
+            <button type="button" class="plugin-reload-btn" id="protectStorageBtn">Protect data</button>
+          </div>
+          <p class="device-capability-status" id="deviceStorageStatus" role="status" aria-live="polite"></p>
+          <p class="device-capability-status" id="deviceConnectionStatus" role="status" aria-live="polite"></p>
+          <p class="device-capability-status" id="deviceOfflineStatus" role="status" aria-live="polite"></p>
+          <div class="device-control reset-app-control">
+            <div>
+              <span class="device-control-title">Reset all app data</span>
+              <p class="device-control-description" id="resetAppDataDescription">Permanently deletes browser-local app data for this site, including chats, provider keys, saved projects, imported add-ons, and offline caches. Other apps sharing this site origin may also be affected. Cookies and accounts managed by external providers are not deleted.</p>
+            </div>
+            <button type="button" class="btn-danger-ghost reset-app-button" id="resetAppDataBtn" aria-describedby="resetAppDataDescription resetAppDataStatus">Hold to reset (5s)</button>
+          </div>
+          <p class="device-capability-status reset-app-status" id="resetAppDataStatus" role="status" aria-live="polite">Hold the button for five seconds to delete data. Release early to cancel.</p>
+        </section>
+
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn-ghost" id="resetSettingsBtn" type="button">Reset Defaults</button>
+        <button class="btn-danger-ghost" id="clearChatsBtn" type="button">Clear All Chats</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="pluginToastRegion" class="plugin-toast-region" role="status" aria-live="polite"></div>
+
+</body>
+</html>

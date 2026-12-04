@@ -1,0 +1,14 @@
+{
+  "id": "fork-compare",
+  "name": "Fork & Compare",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "ui",
+  "description": "Fork a user prompt into a separate conversation and compare replies side by side.",
+  "entry": "index.html",
+  "permissions": [],
+  "assets": [
+    "patch.js",
+    "patch.css"
+  ]
+}

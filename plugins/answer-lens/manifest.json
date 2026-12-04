@@ -1,0 +1,14 @@
+{
+  "id": "answer-lens",
+  "name": "Answer Lens",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "ui",
+  "description": "Prepare a source-aware answer inspection prompt without making an automatic model call.",
+  "entry": "index.html",
+  "permissions": [],
+  "assets": [
+    "patch.js",
+    "patch.css"
+  ]
+}

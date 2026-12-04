@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lean Transcript</title>
+  <link rel="stylesheet" href="./patch.css">
+  <script src="./patch.js" defer></script>
+</head>
+<body>
+  <main class="tc-patch-panel">
+    <h1>Lean Transcript</h1>
+    <p>Reduce off-screen rendering work in long conversations. Messages remain in the DOM and in model context.</p>
+    <label class="tc-patch-control">
+      <input id="leanTranscriptEnabled" type="checkbox" checked>
+      <span>Optimize older messages in long chats</span>
+    </label>
+    <p id="leanTranscriptStatus" class="tc-patch-status" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "id": "context-pinboard",
+  "name": "Context Pinboard",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "ui",
+  "description": "Pin selected conversation messages and include a compact context pack with your next prompt.",
+  "entry": "index.html",
+  "permissions": [],
+  "assets": [
+    "patch.js",
+    "patch.css"
+  ]
+}

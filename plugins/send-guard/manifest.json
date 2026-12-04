@@ -1,0 +1,14 @@
+{
+  "id": "send-guard",
+  "name": "Send Guard",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "ui",
+  "description": "Optionally save unsent composer drafts per conversation and restore them after a reload or interruption.",
+  "entry": "index.html",
+  "permissions": [],
+  "assets": [
+    "patch.js",
+    "patch.css"
+  ]
+}

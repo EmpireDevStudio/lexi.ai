@@ -1,0 +1,67 @@
+.tc-patch-panel {
+  color: inherit;
+  line-height: 1.5;
+  padding: 1rem;
+}
+
+.tc-patch-panel h1 {
+  font-size: 1.2rem;
+  margin: 0 0 .4rem;
+}
+
+.tc-patch-panel p {
+  margin: 0 0 .8rem;
+  max-width: 68ch;
+}
+
+.tc-fork-action {
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: .55rem;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: .82rem;
+  margin: .25rem .4rem;
+  padding: .35rem .65rem;
+}
+
+.tc-fork-compare-group {
+  border-top: 1px solid currentColor;
+  margin-top: 1rem;
+  padding-top: .8rem;
+}
+
+.tc-fork-compare-grid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.tc-fork-compare-grid article {
+  min-width: 0;
+}
+
+.tc-fork-compare-grid h3 {
+  font-size: .95rem;
+  margin: 0 0 .4rem;
+}
+
+.tc-fork-compare-answer {
+  max-height: 20rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.tc-patch-panel :focus-visible,
+.tc-fork-action:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+@media (max-width: 520px) {
+  .tc-fork-compare-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fork &amp; Compare</title>
+  <link rel="stylesheet" href="./patch.css">
+  <script src="./patch.js" defer></script>
+</head>
+<body>
+  <main class="tc-patch-panel">
+    <h1>Fork &amp; Compare</h1>
+    <p>Fork from a user message, choose a model in the composer, and send the prompt in the new conversation. Earlier text is copied; attachments must be reattached. Matching replies appear below for comparison.</p>
+    <p id="forkCompareStatus" class="tc-patch-status" role="status" aria-live="polite"></p>
+    <div id="forkCompareResults" class="tc-fork-compare-results" aria-live="polite"></div>
+  </main>
+</body>
+</html>

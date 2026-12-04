@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    "lean-transcript",
+    "context-pinboard",
+    "fork-compare",
+    "send-guard",
+    "answer-lens"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "id": "lean-transcript",
+  "name": "Lean Transcript",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "ui",
+  "description": "Reduce rendering work in long conversations without removing messages or changing model context.",
+  "entry": "index.html",
+  "permissions": [],
+  "assets": [
+    "patch.js",
+    "patch.css"
+  ]
+}

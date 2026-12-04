@@ -1,0 +1,41 @@
+.tc-patch-panel {
+  color: inherit;
+  line-height: 1.5;
+  padding: 1rem;
+}
+
+.tc-patch-panel h1 {
+  font-size: 1.2rem;
+  margin: 0 0 .4rem;
+}
+
+.tc-patch-panel p {
+  margin: 0 0 .8rem;
+  max-width: 68ch;
+}
+
+.tc-patch-button,
+.tc-context-pin-action {
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: .55rem;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: .35rem .65rem;
+}
+
+.tc-context-pin-action {
+  font-size: .82rem;
+  margin: .25rem .4rem;
+}
+
+.tc-context-pin-action[aria-pressed="true"] {
+  font-weight: 700;
+}
+
+.tc-patch-panel :focus-visible,
+.tc-context-pin-action:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}

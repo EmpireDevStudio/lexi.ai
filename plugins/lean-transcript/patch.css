@@ -1,0 +1,36 @@
+.tc-patch-panel {
+  color: inherit;
+  line-height: 1.5;
+  padding: 1rem;
+}
+
+.tc-patch-panel h1 {
+  font-size: 1.2rem;
+  margin: 0 0 .4rem;
+}
+
+.tc-patch-panel p {
+  margin: 0 0 .8rem;
+  max-width: 68ch;
+}
+
+.tc-patch-control {
+  align-items: center;
+  display: flex;
+  gap: .55rem;
+}
+
+.tc-patch-status {
+  font-size: .9rem;
+  margin-top: .75rem !important;
+}
+
+.tc-lean-transcript-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 9rem;
+}
+
+.tc-patch-panel :focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
