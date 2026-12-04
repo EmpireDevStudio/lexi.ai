@@ -1137,6 +1137,36 @@ textarea {
   box-shadow: 0 8px 26px rgba(45, 38, 34, 0.16);
 }
 
+.composer-model-search {
+  position: absolute;
+  z-index: 61;
+  bottom: calc(100% + 6px);
+  left: 0;
+  width: min(360px, calc(100vw - var(--rail-w) - 48px));
+  min-height: 36px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  color: var(--text-main);
+  background: var(--bg-page);
+  font: inherit;
+  font-size: 12px;
+  box-shadow: 0 4px 14px rgba(45, 38, 34, 0.12);
+}
+
+.composer-model-search:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.composer-model-picker.is-open .composer-model-menu {
+  bottom: calc(100% + 48px);
+}
+
+.composer-model-search[hidden] {
+  display: none;
+}
+
 .composer-model-menu[hidden] {
   display: none;
 }
@@ -1512,6 +1542,10 @@ textarea {
   .composer-wrap {
     padding-right: 12px;
     padding-left: 12px;
+  }
+
+  .composer-model-search {
+    font-size: 16px;
   }
 
   .composer-bar {
