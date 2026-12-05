@@ -1,4 +1,4 @@
-const CACHE_NAME = "three-cat-chat-v127";
+const CACHE_NAME = "three-cat-chat-v128";
 const ASSETS = [
   "./",
   "./index.html",
